@@ -9,6 +9,10 @@ const LINKS = [
   { to: "/diary", label: "Diary", icon: "✎" },
   { to: "/connection", label: "Between Us", icon: "❦" },
   { to: "/memories", label: "Memories", icon: "❈" },
+
+  // NEW — Voice Library
+  { to: "/voices", label: "Voices", icon: "◉" },
+
   { to: "/our-world", label: "Our World", icon: "✦" },
   { to: "/my-space", label: "My Space", icon: "♡" },
   { to: "/play-together", label: "Wish jar", icon: "❃" },
@@ -21,7 +25,7 @@ const LINKS = [
  * =====================================================
  *
  * Keep the bottom nav clean.
- * Wish jar lives inside More.
+ * Voices lives inside More.
  */
 
 const MOBILE_LINKS = [
@@ -36,15 +40,16 @@ const MOBILE_LINKS = [
  * MORE MENU
  * =====================================================
  *
- * Play Together added here.
+ * Voices added here.
  */
 
 const MORE_LINKS = [
   LINKS[2], // Diary
-  LINKS[5], // Our World
-  LINKS[6], // My Space
-  LINKS[7], // Play Together
-  LINKS[8], // Settings
+  LINKS[5], // Voices
+  LINKS[6], // Our World
+  LINKS[7], // My Space
+  LINKS[8], // Play Together
+  LINKS[9], // Settings
 ];
 
 export default function FloatingNav({ avatarLabel }) {

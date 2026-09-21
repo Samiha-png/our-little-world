@@ -333,6 +333,33 @@ service cloud.firestore {
 
 
       // ==========================================================
+      // NOTIFICATIONS
+      // ==========================================================
+
+      match /notifications/{notificationId} {
+        // A notification can only be read by the person it targets.
+        allow read: if isSpaceMember(spaceId)
+          && resource.data.targetUid == myUid();
+
+        // A member can create a notification for the other member.
+        allow create: if isSpaceMember(spaceId)
+          && request.resource.data.fromUid == myUid()
+          && request.resource.data.targetUid != myUid()
+          && request.resource.data.targetUid in spaceDoc(spaceId).data.memberUids;
+
+        // Only the recipient can mark their notification as read.
+        allow update: if isSpaceMember(spaceId)
+          && resource.data.targetUid == myUid()
+          && request.resource.data.diff(resource.data)
+            .affectedKeys()
+            .hasOnly(['read', 'readAt']);
+
+        allow delete: if isSpaceMember(spaceId)
+          && resource.data.targetUid == myUid();
+      }
+
+
+      // ==========================================================
       // PINGS
       // ==========================================================
 

@@ -211,6 +211,163 @@ async function uploadToCloudinary(file) {
 }
 
 
+
+/* ---------------------- SHARED NOTES / VOICE NOTES ---------------------- */
+
+async function getOtherSpaceMemberUid(spaceId, uid) {
+  const snap = await getDoc(doc(db, "spaces", spaceId));
+  if (!snap.exists()) return null;
+
+  const memberUids = snap.data()?.memberUids || [];
+  return memberUids.find((memberUid) => memberUid !== uid) || null;
+}
+
+async function createNoteNotification(spaceId, fromUid, fromName, noteId, type) {
+  const targetUid = await getOtherSpaceMemberUid(spaceId, fromUid);
+  if (!targetUid) return null;
+
+  return addDoc(sp(spaceId, "notifications"), {
+    type,
+    title: type === "voice_note" ? "New voice note" : "New note",
+    message:
+      type === "voice_note"
+        ? `${fromName || "Your partner"} sent a voice note.`
+        : `${fromName || "Your partner"} left you a new note.`,
+    fromUid,
+    fromName: fromName || "Someone",
+    targetUid,
+    noteId,
+    read: false,
+    createdAt: serverTimestamp(),
+  });
+}
+
+async function uploadAudioToCloudinary(file) {
+  if (!file) throw new Error("No voice recording was found.");
+
+  if (file.size > 25 * 1024 * 1024) {
+    throw new Error("Voice note is too large. Please keep it under 25 MB.");
+  }
+
+  const formData = new FormData();
+  formData.append("file", file);
+  formData.append("upload_preset", CLOUDINARY_UPLOAD_PRESET);
+
+  let response;
+
+  try {
+    response = await fetch(
+      `https://api.cloudinary.com/v1_1/${CLOUDINARY_CLOUD_NAME}/video/upload`,
+      {
+        method: "POST",
+        body: formData,
+      }
+    );
+  } catch (error) {
+    console.error("Voice upload network error:", error);
+    throw new Error(
+      "Could not upload the voice note. Please check your internet connection."
+    );
+  }
+
+  let result = {};
+  try {
+    result = await response.json();
+  } catch {
+    result = {};
+  }
+
+  if (!response.ok || !result.secure_url) {
+    console.error("Voice upload failed:", result);
+    throw new Error(
+      result?.error?.message || "Voice note upload failed."
+    );
+  }
+
+  return {
+    url: result.secure_url,
+    publicId: result.public_id || null,
+    duration: Number(result.duration) || 0,
+    format: result.format || file.type || "audio/webm",
+  };
+}
+
+export async function addVoiceNote(
+  spaceId,
+  uid,
+  displayName,
+  { file, duration = 0 }
+) {
+  if (!file) {
+    throw new Error("Please record a voice note first.");
+  }
+
+  const uploaded = await uploadAudioToCloudinary(file);
+  const noteRef = doc(sp(spaceId, "notes"));
+
+  await setDoc(noteRef, {
+    type: "voice",
+    text: "",
+    authorUid: uid,
+    authorName: displayName || "You",
+    audioUrl: uploaded.url,
+    audioPublicId: uploaded.publicId,
+    duration: Number(duration) || uploaded.duration || 0,
+    createdAt: serverTimestamp(),
+  });
+
+  try {
+    await createNoteNotification(
+      spaceId,
+      uid,
+      displayName,
+      noteRef.id,
+      "voice_note"
+    );
+  } catch (error) {
+    console.error("[Notifications] voice note notification failed", error);
+  }
+
+  return noteRef.id;
+}
+
+export function listenNotifications(spaceId, uid, cb) {
+  return listenSafely(
+    query(
+      sp(spaceId, "notifications"),
+      where("targetUid", "==", uid)
+    ),
+    (snap) => {
+      const notifications = snap.docs
+        .map((d) => ({ id: d.id, ...d.data() }))
+        .sort((a, b) => {
+          const aTime =
+            a.createdAt?.toMillis?.() ??
+            a.createdAt?.seconds * 1000 ??
+            0;
+          const bTime =
+            b.createdAt?.toMillis?.() ??
+            b.createdAt?.seconds * 1000 ??
+            0;
+          return bTime - aTime;
+        });
+
+      cb(notifications);
+    },
+    "notifications"
+  );
+}
+
+export async function markNotificationRead(spaceId, notificationId) {
+  return updateDoc(
+    spDoc(spaceId, "notifications", notificationId),
+    {
+      read: true,
+      readAt: serverTimestamp(),
+    }
+  );
+}
+
 /* --------------------------- LISTEN MEMORIES ----------------------------- */
 
 export function listenMemories(spaceId, cb) {
@@ -434,9 +591,35 @@ export function listenNotes(spaceId, cb) {
   });
 }
 export async function addNote(spaceId, uid, displayName, text) {
-  return addDoc(sp(spaceId, "notes"), {
-    text, authorUid: uid, authorName: displayName, createdAt: serverTimestamp()
+  const cleanText = (text || "").trim();
+
+  if (!cleanText) {
+    throw new Error("Note cannot be empty.");
+  }
+
+  const noteRef = doc(sp(spaceId, "notes"));
+
+  await setDoc(noteRef, {
+    type: "text",
+    text: cleanText,
+    authorUid: uid,
+    authorName: displayName || "You",
+    createdAt: serverTimestamp(),
   });
+
+  try {
+    await createNoteNotification(
+      spaceId,
+      uid,
+      displayName,
+      noteRef.id,
+      "note"
+    );
+  } catch (error) {
+    console.error("[Notifications] note notification failed", error);
+  }
+
+  return noteRef.id;
 }
 export async function deleteNote(spaceId, noteId) {
   return deleteDoc(spDoc(spaceId, "notes", noteId));

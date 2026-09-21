@@ -24,6 +24,7 @@ import Connection from "./pages/Connection";
 import Diary from "./pages/Diary";
 import Memories from "./pages/Memories";
 import Today from "./pages/Today";
+import Voices from "./pages/Voices";
 import OurWorld from "./pages/OurWorld";
 import MySpace from "./pages/MySpace";
 import Settings from "./pages/Settings";
@@ -94,9 +95,7 @@ export default function App() {
       return;
     }
 
-    if (
-      Notification.permission !== "granted"
-    ) {
+    if (Notification.permission !== "granted") {
       return;
     }
 
@@ -121,8 +120,7 @@ export default function App() {
         .slice(0, 5);
 
       if (
-        hhmm ===
-          profile.settings.reminderTime &&
+        hhmm === profile.settings.reminderTime &&
         sessionStorage.getItem(key) !== "1"
       ) {
         new Notification(
@@ -133,25 +131,19 @@ export default function App() {
           }
         );
 
-        sessionStorage.setItem(
-          key,
-          "1"
-        );
+        sessionStorage.setItem(key, "1");
       }
     };
 
     tick();
 
-    const intervalId =
-      window.setInterval(
-        tick,
-        30000
-      );
+    const intervalId = window.setInterval(
+      tick,
+      30000
+    );
 
     return () =>
-      window.clearInterval(
-        intervalId
-      );
+      window.clearInterval(intervalId);
   }, [
     user?.uid,
     profile?.settings,
@@ -179,9 +171,7 @@ export default function App() {
      /join must remain accessible even when user already has a Space.
   ========================================================================== */
 
-  if (
-    location.pathname === "/join"
-  ) {
+  if (location.pathname === "/join") {
     return (
       <JoinInvite
         user={user}
@@ -241,11 +231,9 @@ export default function App() {
   ========================================================================== */
 
   const themeClass =
-    profile?.trackerMode ===
-    "workout"
+    profile?.trackerMode === "workout"
       ? "theme-him"
-      : profile?.trackerMode ===
-        "period"
+      : profile?.trackerMode === "period"
       ? "theme-samiha"
       : "theme-shared";
 
@@ -348,6 +336,20 @@ export default function App() {
           />
 
           {/* ---------------------------------------------------------------
+              VOICES
+              Dedicated voice-note library + recorder
+          --------------------------------------------------------------- */}
+
+          <Route
+            path="/voices"
+            element={
+              <PageTransition>
+                <Voices ctx={ctx} />
+              </PageTransition>
+            }
+          />
+
+          {/* ---------------------------------------------------------------
               MEMORIES
           --------------------------------------------------------------- */}
 
@@ -388,7 +390,6 @@ export default function App() {
 
           {/* ---------------------------------------------------------------
               WISH JAR / PLAY TOGETHER
-              IMPORTANT: ctx is now passed.
           --------------------------------------------------------------- */}
 
           <Route

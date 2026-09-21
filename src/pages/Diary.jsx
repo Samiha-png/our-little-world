@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { motion } from "framer-motion";
 import GlassCard from "../components/GlassCard";
 
@@ -10,6 +10,7 @@ import {
   todayKey,
   listenNotes,
   addNote,
+  addVoiceNote,
   deleteNote,
 } from "../services/data";
 
@@ -44,12 +45,35 @@ export default function Diary({ ctx }) {
   const [addingNote, setAddingNote] = useState(false);
   const [deletingNoteId, setDeletingNoteId] = useState(null);
 
+  const [isRecording, setIsRecording] = useState(false);
+  const [recordingSeconds, setRecordingSeconds] = useState(0);
+  const [savingVoice, setSavingVoice] = useState(false);
+  const [voiceError, setVoiceError] = useState("");
+
+  const recorderRef = useRef(null);
+  const streamRef = useRef(null);
+  const chunksRef = useRef([]);
+  const recordingTimerRef = useRef(null);
+  const recordingStartedAtRef = useRef(0);
+
   const dateStr = todayKey();
 
   const myName =
     profile?.displayName ||
     user.email?.split("@")[0] ||
     "You";
+
+  useEffect(() => {
+    return () => {
+      if (recordingTimerRef.current) {
+        window.clearInterval(recordingTimerRef.current);
+      }
+
+      streamRef.current?.getTracks?.().forEach((track) => {
+        track.stop();
+      });
+    };
+  }, []);
 
   /* =========================
      DIARY LISTENER
@@ -166,6 +190,157 @@ export default function Diary({ ctx }) {
     } finally {
       setSaving(false);
     }
+  }
+
+  /* =========================
+     VOICE NOTES
+  ========================= */
+
+  async function startVoiceRecording() {
+    if (isRecording || savingVoice) return;
+
+    setVoiceError("");
+
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setVoiceError("Voice recording is not supported by this browser.");
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: true,
+      });
+
+      const preferredMime =
+        typeof MediaRecorder !== "undefined" &&
+        MediaRecorder.isTypeSupported?.("audio/webm;codecs=opus")
+          ? "audio/webm;codecs=opus"
+          : "audio/webm";
+
+      const recorder = new MediaRecorder(
+        stream,
+        preferredMime ? { mimeType: preferredMime } : undefined
+      );
+
+      chunksRef.current = [];
+      streamRef.current = stream;
+      recorderRef.current = recorder;
+
+      recorder.ondataavailable = (event) => {
+        if (event.data?.size) {
+          chunksRef.current.push(event.data);
+        }
+      };
+
+      recorder.onerror = () => {
+        setVoiceError("Something went wrong while recording.");
+        setIsRecording(false);
+      };
+
+      recorder.onstop = async () => {
+        if (recordingTimerRef.current) {
+          window.clearInterval(recordingTimerRef.current);
+          recordingTimerRef.current = null;
+        }
+
+        streamRef.current?.getTracks?.().forEach((track) => {
+          track.stop();
+        });
+
+        const blob = new Blob(chunksRef.current, {
+          type: recorder.mimeType || "audio/webm",
+        });
+
+        chunksRef.current = [];
+        recorderRef.current = null;
+        streamRef.current = null;
+        setIsRecording(false);
+
+        if (!blob.size) {
+          setVoiceError("No audio was captured. Please try again.");
+          return;
+        }
+
+        setSavingVoice(true);
+
+        try {
+          const file = new File(
+            [blob],
+            `voice-note-${Date.now()}.webm`,
+            {
+              type: blob.type || "audio/webm",
+            }
+          );
+
+          await addVoiceNote(
+            spaceId,
+            user.uid,
+            myName,
+            {
+              file,
+              duration: Math.max(
+                1,
+                Math.round(
+                  (Date.now() - recordingStartedAtRef.current) / 1000
+                )
+              ),
+            }
+          );
+
+          setRecordingSeconds(0);
+        } catch (error) {
+          console.error("[Diary] voice note failed", error);
+          setVoiceError(
+            error?.message || "Couldn't save this voice note."
+          );
+        } finally {
+          setSavingVoice(false);
+        }
+      };
+
+      recorder.start(250);
+      recordingStartedAtRef.current = Date.now();
+      setRecordingSeconds(0);
+      setIsRecording(true);
+
+      recordingTimerRef.current = window.setInterval(() => {
+        setRecordingSeconds((seconds) => seconds + 1);
+      }, 1000);
+    } catch (error) {
+      console.error("[Diary] microphone access failed", error);
+
+      if (error?.name === "NotAllowedError") {
+        setVoiceError(
+          "Microphone permission was blocked. Allow microphone access and try again."
+        );
+      } else {
+        setVoiceError(
+          error?.message || "Couldn't access your microphone."
+        );
+      }
+    }
+  }
+
+  function stopVoiceRecording() {
+    if (!recorderRef.current) return;
+
+    try {
+      recorderRef.current.stop();
+    } catch (error) {
+      console.error("[Diary] stop recording failed", error);
+      setIsRecording(false);
+      setVoiceError("Couldn't stop the recording.");
+    }
+  }
+
+  function formatDuration(seconds) {
+    const safe = Math.max(0, Number(seconds) || 0);
+    const minutes = Math.floor(safe / 60);
+    const remaining = safe % 60;
+
+    return `${String(minutes).padStart(2, "0")}:${String(
+      remaining
+    ).padStart(2, "0")}`;
   }
 
   /* =========================
@@ -523,6 +698,71 @@ export default function Diary({ ctx }) {
           </form>
         </GlassCard>
 
+        <GlassCard
+          accent="samiha"
+          className="voice-note-compose-card"
+        >
+          <div className="voice-note-compose">
+            <div className="voice-note-copy">
+              <span className="voice-note-icon">
+                🎙
+              </span>
+
+              <div>
+                <p className="eyebrow">
+                  voice note
+                </p>
+
+                <h3>
+                  Say it instead of typing.
+                </h3>
+
+                <p>
+                  Record a short voice note and
+                  leave it here for your space.
+                </p>
+              </div>
+            </div>
+
+            <div className="voice-note-controls">
+              <span
+                className={
+                  "voice-note-timer" +
+                  (isRecording ? " is-recording" : "")
+                }
+              >
+                {formatDuration(recordingSeconds)}
+              </span>
+
+              <button
+                type="button"
+                className={
+                  "voice-record-button" +
+                  (isRecording ? " is-recording" : "")
+                }
+                onClick={
+                  isRecording
+                    ? stopVoiceRecording
+                    : startVoiceRecording
+                }
+                disabled={savingVoice}
+              >
+                {savingVoice
+                  ? "Saving..."
+                  : isRecording
+                  ? "Stop & save"
+                  : "Record voice"}
+              </button>
+            </div>
+          </div>
+
+          {voiceError && (
+            <p className="voice-note-error">
+              {voiceError}
+            </p>
+          )}
+        </GlassCard>
+
         <div className="notes-list">
           {notes.map(
             (note, index) => {
@@ -584,14 +824,30 @@ export default function Diary({ ctx }) {
                       )}
                     </div>
 
-                    <p className="note-text">
-                      {note.text}
-                    </p>
+                    {note.type === "voice" && note.audioUrl ? (
+                      <div className="note-voice-player">
+                        <div className="note-voice-label">
+                          <span>🎙</span>
+                          <strong>Voice note</strong>
+                        </div>
+
+                        <audio
+                          controls
+                          preload="metadata"
+                          src={note.audioUrl}
+                        />
+                      </div>
+                    ) : (
+                      <p className="note-text">
+                        {note.text}
+                      </p>
+                    )}
 
                     <span className="note-date">
-                      {formatNoteDate(
-                        note.createdAt
-                      )}
+                      {note.type === "voice" && note.duration
+                        ? `${formatDuration(note.duration)} · `
+                        : ""}
+                      {formatNoteDate(note.createdAt)}
                     </span>
                   </GlassCard>
                 </motion.div>

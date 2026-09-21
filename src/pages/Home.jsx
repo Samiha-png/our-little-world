@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { motion } from "framer-motion";
 import { useNavigate } from "react-router-dom";
 import GlassCard from "../components/GlassCard";
+
 import {
   listenTasks,
   listenDay,
@@ -9,45 +10,37 @@ import {
   listenSharedMoodsToday,
   listenRecentDailyConnections,
   listenMemories,
+  listenNotifications,
+  markNotificationRead,
 } from "../services/data";
+
 import "./Home.css";
 
 const DAYS_TO_TRACK = 30;
 
+/* =========================================================
+   DATE HELPERS
+========================================================= */
+
 function getDateKey(date) {
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, "0");
-  const d = String(date.getDate()).padStart(2, "0");
-  return `${y}-${m}-${d}`;
+  return date.toISOString().slice(0, 10);
 }
 
 function getPreviousDateKey(offset) {
-  const date = new Date();
-  date.setHours(12, 0, 0, 0);
-  date.setDate(date.getDate() - offset);
-  return getDateKey(date);
+  const d = new Date();
+  d.setDate(d.getDate() - offset);
+  return getDateKey(d);
 }
 
 function getLastSevenDates() {
-  return Array.from({ length: 7 }, (_, index) =>
-    getPreviousDateKey(index)
+  return Array.from(
+    { length: 7 },
+    (_, i) => getPreviousDateKey(i)
   ).reverse();
 }
 
-function getCompletedTasks(dayData, uid) {
-  return Object.keys(
-    dayData?.users?.[uid]?.taskCompletions || {}
-  ).filter(
-    (taskId) => dayData?.users?.[uid]?.taskCompletions?.[taskId]
-  ).length;
-}
-
-function getMemoryDate(memory) {
-  return memory?.date || memory?.createdAt || memory?.timestamp || "";
-}
-
 function normalizeDate(value) {
-  if (!value) return "";
+  if (!value) return null;
 
   if (typeof value === "string") {
     return value.slice(0, 10);
@@ -61,271 +54,303 @@ function normalizeDate(value) {
     return getDateKey(value);
   }
 
-  if (typeof value === "number") {
-    return getDateKey(new Date(value));
-  }
-
-  return "";
+  return null;
 }
 
+function getMemoryDate(memory) {
+  return (
+    normalizeDate(memory?.date) ||
+    normalizeDate(memory?.createdAt) ||
+    normalizeDate(memory?.timestamp)
+  );
+}
+
+/* =========================================================
+   COMPONENT
+========================================================= */
+
 export default function Home({ ctx }) {
-  const { spaceId, user, profile, partner } = ctx;
   const navigate = useNavigate();
+
+  const {
+    spaceId,
+    user,
+    profile,
+    partner,
+  } = ctx;
 
   const [tasks, setTasks] = useState([]);
   const [day, setDay] = useState({ users: {} });
   const [moods, setMoods] = useState([]);
   const [connections, setConnections] = useState([]);
-
   const [memories, setMemories] = useState([]);
   const [weeklyDays, setWeeklyDays] = useState({});
-
   const [loadingMemories, setLoadingMemories] = useState(true);
+  const [notifications, setNotifications] = useState([]);
 
   const dateStr = todayKey();
 
+  /* =========================================================
+     LISTENERS
+  ========================================================= */
+
   useEffect(() => {
-    if (!spaceId) return;
+    if (!spaceId || !user?.uid) return;
 
-    const u1 = listenTasks(spaceId, setTasks);
+    const unsubscribers = [];
 
-    const u2 = listenDay(
-      spaceId,
-      dateStr,
-      setDay
+    unsubscribers.push(
+      listenTasks(spaceId, setTasks)
     );
 
-    const u3 = listenSharedMoodsToday(
-      spaceId,
-      dateStr,
-      setMoods
+    unsubscribers.push(
+      listenDay(spaceId, dateStr, setDay)
     );
 
-    const u4 = listenRecentDailyConnections(
-      spaceId,
-      1,
-      setConnections
+    unsubscribers.push(
+      listenSharedMoodsToday(
+        spaceId,
+        dateStr,
+        setMoods
+      )
     );
 
-    const u5 = listenMemories(
-      spaceId,
-      (items) => {
+    unsubscribers.push(
+      listenRecentDailyConnections(
+        spaceId,
+        1,
+        setConnections
+      )
+    );
+
+    unsubscribers.push(
+      listenMemories(spaceId, (items) => {
         setMemories(items || []);
         setLoadingMemories(false);
-      }
+      })
+    );
+
+    unsubscribers.push(
+      listenNotifications(
+        spaceId,
+        user.uid,
+        setNotifications
+      )
     );
 
     return () => {
-      u1?.();
-      u2?.();
-      u3?.();
-      u4?.();
-      u5?.();
+      unsubscribers.forEach((unsubscribe) => {
+        if (typeof unsubscribe === "function") {
+          unsubscribe();
+        }
+      });
     };
-  }, [spaceId, dateStr]);
+  }, [spaceId, user?.uid, dateStr]);
 
-  /*
-   * Listen to the last 7 days for the weekly mini-progress.
-   * Also listens to 30 days for the streak.
-   */
+  /* =========================================================
+     30 DAY LISTENERS
+  ========================================================= */
+
   useEffect(() => {
     if (!spaceId) return;
 
     const unsubscribers = [];
-    const trackedDays = {};
 
     for (let i = 0; i < DAYS_TO_TRACK; i++) {
       const key = getPreviousDateKey(i);
 
-      const unsub = listenDay(
+      const unsubscribe = listenDay(
         spaceId,
         key,
         (data) => {
-          trackedDays[key] = data || {
-            users: {},
-          };
-
-          setWeeklyDays((previous) => ({
-            ...previous,
+          setWeeklyDays((prev) => ({
+            ...prev,
             [key]: data || { users: {} },
           }));
         }
       );
 
-      unsubscribers.push(unsub);
+      unsubscribers.push(unsubscribe);
     }
 
     return () => {
       unsubscribers.forEach((unsubscribe) => {
-        unsubscribe?.();
+        if (typeof unsubscribe === "function") {
+          unsubscribe();
+        }
       });
     };
   }, [spaceId]);
 
+  /* =========================================================
+     BASIC DATA
+  ========================================================= */
+
   const myName =
     profile?.displayName ||
-    user.email.split("@")[0];
+    user?.email?.split("@")[0] ||
+    "You";
 
-  const myTasks = tasks.filter(
-    (task) => task.ownerUid === user.uid
+  const partnerName =
+    partner?.displayName ||
+    partner?.email?.split("@")[0] ||
+    "Your person";
+
+  const myTasks = useMemo(
+    () =>
+      tasks.filter(
+        (task) =>
+          task.ownerUid === user?.uid
+      ),
+    [tasks, user?.uid]
+  );
+
+  const partnerTasks = useMemo(
+    () =>
+      tasks.filter(
+        (task) =>
+          task.ownerUid === partner?.uid
+      ),
+    [tasks, partner?.uid]
   );
 
   const myProgress =
-    day.users?.[user.uid] || {};
+    day?.users?.[user?.uid] || {};
 
-  const myDone = Object.keys(
-    myProgress.taskCompletions || {}
-  ).filter(
-    (taskId) =>
-      myProgress.taskCompletions?.[taskId]
-  ).length;
+  const partnerProgress =
+    day?.users?.[partner?.uid] || {};
 
-  const myMood = moods.find(
-    (mood) => mood.uid === user.uid
+  const myCompletions =
+    myProgress?.taskCompletions || {};
+
+  const partnerCompletions =
+    partnerProgress?.taskCompletions || {};
+
+  const myDone =
+    Object.values(myCompletions).filter(Boolean)
+      .length;
+
+  const partnerDone =
+    Object.values(partnerCompletions).filter(Boolean)
+      .length;
+
+  const myPercent = myTasks.length
+    ? Math.min(
+        100,
+        Math.round(
+          (myDone / myTasks.length) * 100
+        )
+      )
+    : 0;
+
+  const partnerPercent = partnerTasks.length
+    ? Math.min(
+        100,
+        Math.round(
+          (partnerDone / partnerTasks.length) * 100
+        )
+      )
+    : 0;
+
+  const combinedPercent = Math.round(
+    (myPercent + partnerPercent) / 2
   );
 
-  const partnerTasks = partner
-    ? tasks.filter(
-        (task) => task.ownerUid === partner.uid
-      )
-    : [];
+  const myMood = moods.find(
+    (mood) => mood.uid === user?.uid
+  );
 
-  const partnerProgress = partner
-    ? day.users?.[partner.uid] || {}
-    : {};
+  const partnerMood = moods.find(
+    (mood) => mood.uid === partner?.uid
+  );
 
-  const partnerDone = Object.keys(
-    partnerProgress.taskCompletions || {}
-  ).filter(
-    (taskId) =>
-      partnerProgress.taskCompletions?.[taskId]
-  ).length;
+  const latestNote = connections?.[0];
 
-  const partnerMood = partner
-    ? moods.find(
-        (mood) => mood.uid === partner.uid
-      )
-    : null;
-
-  const latestNote = connections[0];
-
-  /*
-   * ---------------------------------------------------------
-   * WEEKLY PROGRESS
-   * ---------------------------------------------------------
-   */
+  /* =========================================================
+     WEEKLY STATS
+  ========================================================= */
 
   const weeklyStats = useMemo(() => {
     const dates = getLastSevenDates();
 
-    let myCompleted = 0;
-    let myAvailable = 0;
+    let mineCompleted = 0;
+    let mineAvailable = 0;
 
     let partnerCompleted = 0;
     let partnerAvailable = 0;
 
     dates.forEach((key) => {
-      const currentDay = weeklyDays[key];
+      const data = weeklyDays[key] || {};
+      const users = data.users || {};
 
       const mine =
-        currentDay?.users?.[user.uid] || {};
+        users[user?.uid]?.taskCompletions || {};
 
-      const theirs = partner
-        ? currentDay?.users?.[partner.uid] || {}
-        : {};
+      const theirs =
+        users[partner?.uid]?.taskCompletions || {};
 
-      const mineCompletions =
-        mine.taskCompletions || {};
+      mineAvailable += Object.keys(mine).length;
+      partnerAvailable += Object.keys(theirs).length;
 
-      const theirCompletions =
-        theirs.taskCompletions || {};
+      mineCompleted += Object.values(mine).filter(Boolean)
+        .length;
 
-      const mineDone = Object.values(
-        mineCompletions
-      ).filter(Boolean).length;
-
-      const theirDone = Object.values(
-        theirCompletions
-      ).filter(Boolean).length;
-
-      myCompleted += mineDone;
-      partnerCompleted += theirDone;
-
-      /*
-       * We only count actual saved task completion
-       * records here, so the percentage is based on
-       * the Firebase progress snapshots we already have.
-       */
-      myAvailable += Object.keys(
-        mineCompletions
-      ).length;
-
-      partnerAvailable += Object.keys(
-        theirCompletions
+      partnerCompleted += Object.values(theirs).filter(
+        Boolean
       ).length;
     });
 
-    const myPercent =
-      myAvailable > 0
-        ? Math.round(
-            (myCompleted / myAvailable) * 100
-          )
-        : 0;
+    const minePercent = mineAvailable
+      ? Math.round(
+          (mineCompleted / mineAvailable) * 100
+        )
+      : 0;
 
-    const partnerPercent =
-      partnerAvailable > 0
-        ? Math.round(
-            (partnerCompleted /
-              partnerAvailable) *
-              100
-          )
-        : 0;
+    const partnerPercent = partnerAvailable
+      ? Math.round(
+          (partnerCompleted / partnerAvailable) * 100
+        )
+      : 0;
 
     return {
-      myPercent,
-      partnerPercent,
-      myCompleted,
+      mineCompleted,
       partnerCompleted,
+      mineAvailable,
+      partnerAvailable,
+      minePercent,
+      partnerPercent,
     };
   }, [
     weeklyDays,
-    user.uid,
+    user?.uid,
     partner?.uid,
   ]);
 
-  /*
-   * ---------------------------------------------------------
-   * STREAK
-   *
-   * A day counts as active when either person has
-   * saved task completion progress for that day.
-   * ---------------------------------------------------------
-   */
+  /* =========================================================
+     STREAK
+  ========================================================= */
 
   const streak = useMemo(() => {
     let count = 0;
 
     for (let i = 0; i < DAYS_TO_TRACK; i++) {
       const key = getPreviousDateKey(i);
-      const currentDay = weeklyDays[key];
+      const data = weeklyDays[key] || {};
+      const users = data.users || {};
 
-      const users =
-        currentDay?.users || {};
+      const mine =
+        users[user?.uid]?.taskCompletions || {};
 
-      const userIds = Object.keys(users);
+      const theirs =
+        users[partner?.uid]?.taskCompletions || {};
 
-      const hasActivity = userIds.some(
-        (uid) => {
-          const completions =
-            users[uid]?.taskCompletions || {};
+      const mineActive =
+        Object.values(mine).some(Boolean);
 
-          return Object.values(
-            completions
-          ).some(Boolean);
-        }
-      );
+      const partnerActive =
+        Object.values(theirs).some(Boolean);
 
-      if (hasActivity) {
+      if (mineActive || partnerActive) {
         count++;
       } else {
         break;
@@ -333,686 +358,843 @@ export default function Home({ ctx }) {
     }
 
     return count;
-  }, [weeklyDays]);
+  }, [
+    weeklyDays,
+    user?.uid,
+    partner?.uid,
+  ]);
 
-  /*
-   * ---------------------------------------------------------
-   * MEMORY OF THE DAY
-   *
-   * First preference:
-   * today's memory.
-   *
-   * Otherwise:
-   * most recent memory.
-   * ---------------------------------------------------------
-   */
+  /* =========================================================
+     MEMORY
+  ========================================================= */
 
   const memoryOfTheDay = useMemo(() => {
-    if (!memories.length) return null;
+    if (!memories?.length) return null;
 
     const todayMemory = memories.find(
       (memory) =>
-        normalizeDate(
-          getMemoryDate(memory)
-        ) === dateStr
+        getMemoryDate(memory) === dateStr
     );
 
-    if (todayMemory) {
-      return todayMemory;
-    }
+    if (todayMemory) return todayMemory;
 
-    const sorted = [...memories].sort(
-      (a, b) => {
-        const dateA = normalizeDate(
-          getMemoryDate(a)
-        );
+    return [...memories].sort((a, b) => {
+      const dateA =
+        getMemoryDate(a) || "";
 
-        const dateB = normalizeDate(
-          getMemoryDate(b)
-        );
+      const dateB =
+        getMemoryDate(b) || "";
 
-        return dateB.localeCompare(dateA);
-      }
-    );
-
-    return sorted[0] || null;
+      return dateB.localeCompare(dateA);
+    })[0];
   }, [memories, dateStr]);
 
-  /*
-   * ---------------------------------------------------------
-   * MOOD TOGETHER
-   * ---------------------------------------------------------
-   */
+  /* =========================================================
+     NOTIFICATIONS
+  ========================================================= */
 
-  const moodTogetherText = useMemo(() => {
-    if (myMood && partnerMood) {
-      return "Both feeling something today";
+  const unreadNotifications =
+    notifications.filter(
+      (notification) => !notification.read
+    );
+
+  const visibleNotifications =
+    notifications.slice(0, 4);
+
+  async function openNotification(notification) {
+    try {
+      if (!notification.read) {
+        await markNotificationRead(
+          spaceId,
+          notification.id
+        );
+      }
+    } catch (error) {
+      console.error(
+        "[Home] notification read failed",
+        error
+      );
     }
 
-    if (myMood && !partnerMood) {
-      return "Your mood is here";
-    }
+    navigate("/diary");
+  }
 
-    if (!myMood && partnerMood) {
-      return "Their mood is here";
-    }
+  /* =========================================================
+     LABELS
+  ========================================================= */
 
-    return "No moods shared yet";
-  }, [myMood, partnerMood]);
+  const todayLabel = useMemo(() => {
+    return new Date().toLocaleDateString(
+      undefined,
+      {
+        weekday: "long",
+        month: "long",
+        day: "numeric",
+      }
+    );
+  }, []);
+
+  const moodTogetherText =
+    myMood && partnerMood
+      ? "Both of you shared a mood today"
+      : myMood
+      ? `${myName} has checked in`
+      : partnerMood
+      ? `${partnerName} has checked in`
+      : "No moods shared yet";
+
+  const dayStatus =
+    combinedPercent >= 75
+      ? "A beautiful amount of the day is already done."
+      : combinedPercent > 0
+      ? "Little things are already moving."
+      : "Nothing rushed. Your day starts here.";
 
   return (
-    <div className="page-container home-page">
+    <div className="page-container home-page home-redesign">
 
       {/* =====================================================
           HERO
       ===================================================== */}
 
-      <motion.div
-        className="home-hero"
-        initial={{
-          opacity: 0,
-          y: 22,
-        }}
-        animate={{
-          opacity: 1,
-          y: 0,
-        }}
-        transition={{
-          duration: 0.75,
-          ease: [0.16, 1, 0.3, 1],
-        }}
-      >
-        <p className="home-eyebrow">
-          OUR LITTLE WORLD
-        </p>
+      <section className="home-hero">
 
-        <h1 className="home-title">
-          Today, <em>we…</em>
-        </h1>
+        <div className="home-hero-copy">
 
-        <p className="home-subtitle">
-          A quiet little overview of our day.
-        </p>
-      </motion.div>
+          <div className="home-kicker">
+            <span className="home-kicker-line" />
+            OUR LITTLE WORLD
+          </div>
 
+          <h1 className="home-title">
+            A little space
+            <br />
+            <em>for us.</em>
+          </h1>
+
+          <p className="home-subtitle">
+            Your tiny corner of the internet for
+            ordinary days, little thoughts, routines,
+            memories and everything in between.
+          </p>
+
+          <div className="home-hero-actions">
+
+            <button
+              className="home-primary-action"
+              onClick={() => navigate("/today")}
+            >
+              <span>Open today</span>
+              <b>↗</b>
+            </button>
+
+            <button
+              className="home-secondary-action"
+              onClick={() =>
+                navigate("/memories")
+              }
+            >
+              View memories
+            </button>
+
+          </div>
+
+        </div>
+
+        <div className="home-hero-side">
+
+          <div className="home-date-panel">
+
+            <span className="home-date-label">
+              TODAY
+            </span>
+
+            <strong>
+              {todayLabel}
+            </strong>
+
+            <div className="home-date-rule" />
+
+            <span className="home-date-status">
+              {dayStatus}
+            </span>
+
+          </div>
+
+          <div className="home-hero-signature">
+            <span>two people</span>
+            <i>·</i>
+            <span>one little world</span>
+          </div>
+
+        </div>
+
+      </section>
 
       {/* =====================================================
-          MAIN DAY CARDS
+          DAILY PULSE
       ===================================================== */}
 
-      <div className="home-dashboard">
+      <section className="home-pulse">
 
-        {/* YOUR DAY */}
-        <motion.div
-          className="home-card-wrap"
-          initial={{
-            opacity: 0,
-            y: 28,
-          }}
-          animate={{
-            opacity: 1,
-            y: 0,
-          }}
-          transition={{
-            delay: 0.12,
-            duration: 0.65,
-          }}
-        >
-          <GlassCard
-            interactive
-            accent="samiha"
-            className="home-dashboard-card home-your-day"
+        <div className="home-pulse-heading">
+
+          <div>
+            <span className="home-section-label">
+              DAILY PULSE
+            </span>
+
+            <h2>
+              Today,
+              <em> together.</em>
+            </h2>
+          </div>
+
+          <span className="home-pulse-percent">
+            {combinedPercent}%
+          </span>
+
+        </div>
+
+        <div className="home-pulse-people">
+
+          <div className="home-person-progress">
+
+            <div className="home-person-top">
+
+              <div className="home-person-identity">
+
+                <div className="home-avatar home-avatar-you">
+                  {myName
+                    .charAt(0)
+                    .toUpperCase()}
+                </div>
+
+                <div>
+                  <span>{myName}</span>
+                  <small>
+                    {myDone} of{" "}
+                    {myTasks.length || 0} done
+                  </small>
+                </div>
+
+              </div>
+
+              <strong>{myPercent}%</strong>
+
+            </div>
+
+            <div className="home-progress-track">
+              <motion.div
+                className="home-progress-you"
+                initial={{ width: 0 }}
+                animate={{
+                  width: `${myPercent}%`,
+                }}
+                transition={{
+                  duration: 0.9,
+                  ease: "easeOut",
+                }}
+              />
+            </div>
+
+          </div>
+
+          <div className="home-pulse-heart">
+            <span>+</span>
+          </div>
+
+          <div className="home-person-progress">
+
+            <div className="home-person-top">
+
+              <div className="home-person-identity">
+
+                <div className="home-avatar home-avatar-him">
+                  {partnerName
+                    .charAt(0)
+                    .toUpperCase()}
+                </div>
+
+                <div>
+                  <span>{partnerName}</span>
+                  <small>
+                    {partnerDone} of{" "}
+                    {partnerTasks.length || 0} done
+                  </small>
+                </div>
+
+              </div>
+
+              <strong>{partnerPercent}%</strong>
+
+            </div>
+
+            <div className="home-progress-track">
+              <motion.div
+                className="home-progress-him"
+                initial={{ width: 0 }}
+                animate={{
+                  width: `${partnerPercent}%`,
+                }}
+                transition={{
+                  duration: 0.9,
+                  delay: 0.08,
+                  ease: "easeOut",
+                }}
+              />
+            </div>
+
+          </div>
+
+        </div>
+
+        <div className="home-pulse-bottom">
+
+          <span>
+            <i className="legend-dot you" />
+            {myName}
+          </span>
+
+          <span>
+            <i className="legend-dot him" />
+            {partnerName}
+          </span>
+
+          <button
             onClick={() => navigate("/today")}
           >
-            <div className="home-card-glow" />
+            Continue the day
+            <b>→</b>
+          </button>
 
-            <div className="home-card-top">
-              <p className="home-card-label">
-                YOUR DAY
-              </p>
+        </div>
 
-              <span className="home-card-arrow">
-                ↗
-              </span>
-            </div>
+      </section>
 
-            <div className="home-card-main">
-              <h3 className="home-person-name">
-                {myName}
-              </h3>
+      {/* =====================================================
+          BENTO
+      ===================================================== */}
 
-              <div className="home-mood-row">
-                <span className="home-mood-dot" />
+      <section className="home-bento">
 
-                <span>
-                  {myMood?.mood ||
-                    "Mood not set"}
-                </span>
-              </div>
-            </div>
+        {/* ===================================================
+            BETWEEN US
+        =================================================== */}
 
-            <div className="home-card-footer">
-              <div className="home-progress-info">
-                <span>
-                  Today's progress
-                </span>
-
-                <strong>
-                  {myDone}/{myTasks.length}
-                </strong>
-              </div>
-
-              <div className="home-progress-track">
-                <motion.div
-                  className="home-progress-fill"
-                  initial={{
-                    width: 0,
-                  }}
-                  animate={{
-                    width: myTasks.length
-                      ? `${Math.min(
-                          (myDone /
-                            myTasks.length) *
-                            100,
-                          100
-                        )}%`
-                      : "0%",
-                  }}
-                  transition={{
-                    delay: 0.45,
-                    duration: 0.8,
-                  }}
-                />
-              </div>
-            </div>
-          </GlassCard>
-        </motion.div>
-
-
-        {/* PARTNER DAY */}
-        <motion.div
-          className="home-card-wrap"
-          initial={{
-            opacity: 0,
-            y: 28,
-          }}
-          animate={{
-            opacity: 1,
-            y: 0,
-          }}
-          transition={{
-            delay: 0.2,
-            duration: 0.65,
-          }}
+        <GlassCard
+          interactive
+          accent="gold"
+          className="home-bento-card home-between-card"
+          onClick={() =>
+            navigate("/connection")
+          }
         >
-          <GlassCard
-            interactive
-            accent="him"
-            className="home-dashboard-card home-partner-day"
-            onClick={() => navigate("/today")}
-          >
-            <div className="home-card-glow" />
+          <div className="home-card-orbit" />
 
-            <div className="home-card-top">
-              <p className="home-card-label">
-                {partner
-                  ? `${partner.displayName}'S DAY`
-                  : "THEIR DAY"}
-              </p>
+          <div className="home-card-header">
 
-              <span className="home-card-arrow">
-                ↗
-              </span>
-            </div>
+            <span className="home-section-label">
+              BETWEEN US
+            </span>
 
-            <div className="home-card-main">
-              <h3 className="home-person-name">
-                {partner?.displayName ||
-                  "Waiting for partner"}
-              </h3>
+            <span className="home-card-arrow">
+              ↗
+            </span>
 
-              <div className="home-mood-row">
-                <span className="home-mood-dot partner-dot" />
+          </div>
 
-                <span>
-                  {partnerMood?.mood ||
-                    "Mood not shared"}
-                </span>
-              </div>
-            </div>
+          <div className="home-between-inner">
 
-            <div className="home-card-footer">
-              <div className="home-progress-info">
-                <span>
-                  Today's progress
-                </span>
+            <span className="home-quote-mark">
+              “
+            </span>
 
-                <strong>
-                  {partnerDone}/
-                  {partnerTasks.length}
-                </strong>
-              </div>
+            <p className="home-between-text">
+              {latestNote?.text
+                ? latestNote.text.slice(0, 170)
+                : "Leave something small here for the other person to find."}
+            </p>
 
-              <div className="home-progress-track">
-                <motion.div
-                  className="home-progress-fill partner-progress"
-                  initial={{
-                    width: 0,
-                  }}
-                  animate={{
-                    width: partnerTasks.length
-                      ? `${Math.min(
-                          (partnerDone /
-                            partnerTasks.length) *
-                            100,
-                          100
-                        )}%`
-                      : "0%",
-                  }}
-                  transition={{
-                    delay: 0.55,
-                    duration: 0.8,
-                  }}
-                />
-              </div>
-            </div>
-          </GlassCard>
-        </motion.div>
+            <div className="home-between-bottom">
 
-
-        {/* BETWEEN US */}
-        <motion.div
-          className="home-card-wrap home-card-connection"
-          initial={{
-            opacity: 0,
-            y: 28,
-          }}
-          animate={{
-            opacity: 1,
-            y: 0,
-          }}
-          transition={{
-            delay: 0.28,
-            duration: 0.65,
-          }}
-        >
-          <GlassCard
-            interactive
-            accent="gold"
-            className="home-dashboard-card home-between-us"
-            onClick={() => navigate("/connection")}
-          >
-            <div className="home-card-glow" />
-
-            <div className="home-card-top">
-              <p className="home-card-label">
-                BETWEEN US
-              </p>
-
-              <span className="home-card-arrow">
-                ↗
-              </span>
-            </div>
-
-            <div className="home-note-content">
-              <span className="home-note-mark">
-                “
-              </span>
-
-              <p className="home-note-text">
-                {latestNote
-                  ? `${(
-                      latestNote.text || ""
-                    ).slice(0, 100)}${
-                      latestNote.text?.length >
-                      100
-                        ? "…"
-                        : ""
-                    }`
-                  : "No note written yet today."}
-              </p>
-
-              {latestNote && (
-                <span className="home-note-closing">
-                  ”
-                </span>
-              )}
-            </div>
-
-            <div className="home-note-footer">
               <span>
                 {latestNote
-                  ? "A little message from today"
-                  : "Leave something here"}
+                  ? "A recent little thought"
+                  : "Your space is waiting"}
               </span>
 
-              <span className="home-note-icon">
+              <span className="home-spark">
                 ✦
               </span>
+
             </div>
-          </GlassCard>
-        </motion.div>
 
+          </div>
 
-        {/* =================================================
-            MOOD TOGETHER
-        ================================================= */}
+        </GlassCard>
 
-        <motion.div
-          className="home-card-wrap home-mood-together-wrap"
-          initial={{
-            opacity: 0,
-            y: 25,
-          }}
-          animate={{
-            opacity: 1,
-            y: 0,
-          }}
-          transition={{
-            delay: 0.36,
-            duration: 0.6,
-          }}
+        {/* ===================================================
+            LITTLE THINGS
+        =================================================== */}
+
+        <GlassCard
+          className="home-bento-card home-activity-card"
         >
-          <GlassCard
-            interactive
-            accent="samiha"
-            className="home-mini-card home-mood-together"
-            onClick={() => navigate("/today")}
-          >
-            <div className="home-mini-top">
-              <p className="home-card-label">
-                MOOD TOGETHER
-              </p>
+          <div className="home-card-header">
 
-              <span className="home-mini-icon">
-                ♡
+            <div>
+              <span className="home-section-label">
+                LITTLE THINGS
               </span>
+
+              <h3>
+                Waiting for you
+              </h3>
             </div>
 
-            <div className="home-moods">
-              <div className="home-mood-person">
-                <span className="home-big-mood">
-                  {myMood?.mood || "—"}
-                </span>
+            {unreadNotifications.length > 0 && (
+              <span className="home-unread-count">
+                {unreadNotifications.length}
+              </span>
+            )}
 
-                <span>
-                  {myName}
-                </span>
+          </div>
+
+          <div className="home-notification-list">
+
+            {visibleNotifications.length ? (
+              visibleNotifications.map(
+                (notification) => (
+                  <button
+                    key={notification.id}
+                    className={`home-notification-item ${
+                      !notification.read
+                        ? "is-unread"
+                        : ""
+                    }`}
+                    onClick={() =>
+                      openNotification(
+                        notification
+                      )
+                    }
+                  >
+
+                    <span className="home-notification-icon">
+                      {notification.type ===
+                      "voice_note"
+                        ? "◉"
+                        : "✦"}
+                    </span>
+
+                    <span className="home-notification-body">
+
+                      <span className="home-notification-topline">
+                        <span className="home-notification-type">
+                          {notification.type ===
+                          "voice_note"
+                            ? "VOICE"
+                            : "NOTE"}
+                        </span>
+
+                        {!notification.read && (
+                          <span className="home-notification-new">
+                            NEW
+                          </span>
+                        )}
+                      </span>
+
+                      <strong className="home-notification-title">
+                        {notification.title ||
+                          (notification.type ===
+                          "voice_note"
+                            ? "A little voice from them"
+                            : "A little note for you")}
+                      </strong>
+
+                      <span className="home-notification-preview">
+                        {notification.message ||
+                          (notification.type ===
+                          "voice_note"
+                            ? "Someone left you a voice note."
+                            : "Someone left a little something for you.")}
+                      </span>
+
+                      <span className="home-notification-meta">
+                        {notification.type ===
+                        "voice_note"
+                          ? "◉ Tap to listen"
+                          : "✎ Tap to read"}
+                      </span>
+
+                    </span>
+
+                    {!notification.read && (
+                      <span className="home-notification-dot" />
+                    )}
+
+                  </button>
+                )
+              )
+            ) : (
+              <div className="home-empty-notifications">
+                <span>✦</span>
+                <p>
+                  Nothing waiting right now.
+                </p>
               </div>
+            )}
 
-              <div className="home-mood-divider">
-                <span>+</span>
-              </div>
+          </div>
 
-              <div className="home-mood-person">
-                <span className="home-big-mood">
-                  {partnerMood?.mood || "—"}
-                </span>
+          <button
+            className="home-text-link"
+            onClick={() => navigate("/diary")}
+          >
+            Open diary
+            <span>→</span>
+          </button>
 
-                <span>
-                  {partner?.displayName ||
-                    "Partner"}
-                </span>
-              </div>
-            </div>
+        </GlassCard>
 
-            <p className="home-mini-caption">
-              {moodTogetherText}
-            </p>
-          </GlassCard>
-        </motion.div>
+        {/* ===================================================
+            MOOD
+        =================================================== */}
 
-
-        {/* =================================================
-            WEEKLY PROGRESS
-        ================================================= */}
-
-        <motion.div
-          className="home-card-wrap home-weekly-wrap"
-          initial={{
-            opacity: 0,
-            y: 25,
-          }}
-          animate={{
-            opacity: 1,
-            y: 0,
-          }}
-          transition={{
-            delay: 0.42,
-            duration: 0.6,
-          }}
+        <GlassCard
+          interactive
+          accent="samiha"
+          className="home-bento-card home-mood-card"
+          onClick={() => navigate("/today")}
         >
-          <GlassCard
-            interactive
-            accent="him"
-            className="home-mini-card home-weekly-card"
-            onClick={() => navigate("/our-world")}
-          >
-            <div className="home-mini-top">
-              <p className="home-card-label">
-                THIS WEEK
-              </p>
 
-              <span className="home-mini-icon">
-                ↗
+          <div className="home-card-header">
+
+            <span className="home-section-label">
+              MOOD ZONE
+            </span>
+
+            <span className="home-card-arrow">
+              ↗
+            </span>
+
+          </div>
+
+          <div className="home-mood-main">
+
+            <div className="home-mood-person">
+
+              <span className="home-mood-value">
+                {myMood?.mood || "—"}
               </span>
+
+              <span className="home-mood-name">
+                {myName}
+              </span>
+
             </div>
 
-            <div className="home-weekly-person">
-              <div className="home-weekly-label">
+            <div className="home-mood-plus">
+              +
+            </div>
+
+            <div className="home-mood-person">
+
+              <span className="home-mood-value">
+                {partnerMood?.mood || "—"}
+              </span>
+
+              <span className="home-mood-name">
+                {partnerName}
+              </span>
+
+            </div>
+
+          </div>
+
+          <div className="home-mood-footer">
+            <span />
+            <p>{moodTogetherText}</p>
+            <span />
+          </div>
+
+        </GlassCard>
+
+        {/* ===================================================
+            WEEK
+        =================================================== */}
+
+        <GlassCard
+          interactive
+          accent="him"
+          className="home-bento-card home-week-card"
+          onClick={() =>
+            navigate("/our-world")
+          }
+        >
+
+          <div className="home-card-header">
+
+            <span className="home-section-label">
+              THIS WEEK
+            </span>
+
+            <span className="home-card-arrow">
+              ↗
+            </span>
+
+          </div>
+
+          <div className="home-week-summary">
+            <span>Shared rhythm</span>
+            <strong>
+              {Math.round(
+                (weeklyStats.minePercent +
+                  weeklyStats.partnerPercent) /
+                  2
+              )}
+              %
+            </strong>
+          </div>
+
+          <div className="home-week-list">
+
+            <div className="home-week-person">
+
+              <div className="home-week-label">
                 <span>{myName}</span>
                 <strong>
-                  {weeklyStats.myPercent}%
+                  {weeklyStats.minePercent}%
                 </strong>
               </div>
 
-              <div className="home-weekly-track">
+              <div className="home-week-track">
                 <motion.div
-                  className="home-weekly-fill home-weekly-mine"
-                  initial={{
-                    width: 0,
-                  }}
+                  initial={{ width: 0 }}
                   animate={{
-                    width: `${weeklyStats.myPercent}%`,
+                    width: `${weeklyStats.minePercent}%`,
                   }}
-                  transition={{
-                    duration: 0.8,
-                    delay: 0.55,
-                  }}
+                  className="home-week-fill home-week-you"
                 />
               </div>
+
+              <small>
+                {weeklyStats.mineCompleted} completed
+              </small>
+
             </div>
 
-            <div className="home-weekly-person">
-              <div className="home-weekly-label">
-                <span>
-                  {partner?.displayName ||
-                    "Partner"}
-                </span>
+            <div className="home-week-person">
 
+              <div className="home-week-label">
+                <span>{partnerName}</span>
                 <strong>
                   {weeklyStats.partnerPercent}%
                 </strong>
               </div>
 
-              <div className="home-weekly-track">
+              <div className="home-week-track">
                 <motion.div
-                  className="home-weekly-fill home-weekly-partner"
-                  initial={{
-                    width: 0,
-                  }}
+                  initial={{ width: 0 }}
                   animate={{
                     width: `${weeklyStats.partnerPercent}%`,
                   }}
-                  transition={{
-                    duration: 0.8,
-                    delay: 0.65,
-                  }}
+                  className="home-week-fill home-week-him"
                 />
               </div>
+
+              <small>
+                {weeklyStats.partnerCompleted} completed
+              </small>
+
             </div>
 
-            <p className="home-mini-caption">
-              {weeklyStats.myCompleted +
-                weeklyStats.partnerCompleted}{" "}
-              completed tasks this week
-            </p>
-          </GlassCard>
-        </motion.div>
+          </div>
 
+        </GlassCard>
 
-        {/* =================================================
-            STREAK
-        ================================================= */}
+        {/* ===================================================
+            MEMORY
+        =================================================== */}
 
-        <motion.div
-          className="home-card-wrap home-streak-wrap"
-          initial={{
-            opacity: 0,
-            y: 25,
-          }}
-          animate={{
-            opacity: 1,
-            y: 0,
-          }}
-          transition={{
-            delay: 0.48,
-            duration: 0.6,
-          }}
+        <GlassCard
+          interactive
+          accent="samiha"
+          className="home-bento-card home-memory-card"
+          onClick={() =>
+            navigate("/memories")
+          }
         >
-          <GlassCard
-            interactive
-            accent="gold"
-            className="home-streak-card"
-            onClick={() => navigate("/our-world")}
-          >
-            <div className="home-streak-glow" />
 
-            <p className="home-card-label">
+          {memoryOfTheDay?.imageUrl ? (
+            <img
+              src={memoryOfTheDay.imageUrl}
+              alt={
+                memoryOfTheDay.title ||
+                "A memory"
+              }
+              className="home-memory-image"
+            />
+          ) : (
+            <div className="home-memory-placeholder">
+              <span>✦</span>
+              <p>
+                {loadingMemories
+                  ? "Finding a memory..."
+                  : "Your memories live here."}
+              </p>
+            </div>
+          )}
+
+          <div className="home-memory-overlay" />
+
+          <div className="home-memory-content">
+
+            <div className="home-memory-top">
+
+              <span className="home-section-label">
+                MEMORY VAULT
+              </span>
+
+              <span className="home-card-arrow">
+                ↗
+              </span>
+
+            </div>
+
+            <div className="home-memory-bottom">
+
+              <span className="home-memory-small">
+                {memoryOfTheDay
+                  ? "A little piece of your story"
+                  : "Start collecting moments"}
+              </span>
+
+              <h3>
+                {memoryOfTheDay?.title ||
+                  "Something worth remembering"}
+              </h3>
+
+              {memoryOfTheDay?.caption && (
+                <p>
+                  {memoryOfTheDay.caption}
+                </p>
+              )}
+
+            </div>
+
+          </div>
+
+        </GlassCard>
+
+        {/* ===================================================
+            STREAK
+        =================================================== */}
+
+        <GlassCard
+          interactive
+          accent="gold"
+          className="home-bento-card home-streak-card"
+          onClick={() =>
+            navigate("/our-world")
+          }
+        >
+
+          <div className="home-streak-glow" />
+
+          <div className="home-card-header">
+
+            <span className="home-section-label">
               OUR STREAK
-            </p>
+            </span>
+
+            <span className="home-card-arrow">
+              ↗
+            </span>
+
+          </div>
+
+          <div className="home-streak-content">
 
             <div className="home-streak-number">
               {streak}
             </div>
 
-            <div className="home-streak-label">
+            <span className="home-streak-unit">
               {streak === 1
                 ? "day together"
                 : "days together"}
-            </div>
+            </span>
 
-            <div className="home-streak-footer">
-              <span>Keep showing up</span>
-              <span>♡</span>
-            </div>
-          </GlassCard>
-        </motion.div>
+            <p>
+              Every small thing counts.
+            </p>
 
+          </div>
 
-        {/* =================================================
-            MEMORY OF THE DAY
-        ================================================= */}
+          <div className="home-streak-days">
 
-        <motion.div
-          className="home-card-wrap home-memory-wrap"
-          initial={{
-            opacity: 0,
-            y: 25,
-          }}
-          animate={{
-            opacity: 1,
-            y: 0,
-          }}
-          transition={{
-            delay: 0.54,
-            duration: 0.6,
-          }}
-        >
-          <GlassCard
-            interactive
-            accent="samiha"
-            className="home-memory-card"
-            onClick={() => navigate("/memories")}
-          >
-            <div className="home-memory-image-wrap">
-              {loadingMemories ? (
-                <div className="home-memory-placeholder">
-                  <span>✦</span>
-                </div>
-              ) : memoryOfTheDay?.imageUrl ? (
-                <img
-                  src={memoryOfTheDay.imageUrl}
-                  alt={
-                    memoryOfTheDay.title ||
-                    "Memory"
-                  }
-                  className="home-memory-image"
-                />
-              ) : (
-                <div className="home-memory-placeholder">
-                  <span>♡</span>
-                </div>
-              )}
+            {Array.from(
+              { length: 7 },
+              (_, index) => {
+                const offset = 6 - index;
+                const key =
+                  getPreviousDateKey(
+                    offset
+                  );
 
-              <div className="home-memory-overlay" />
+                const data =
+                  weeklyDays[key] || {};
 
-              <div className="home-memory-label">
-                MEMORY VAULT
-              </div>
-            </div>
+                const users =
+                  data.users || {};
 
-            <div className="home-memory-content">
-              <p className="home-card-label">
-                MEMORY OF THE DAY
-              </p>
+                const mine =
+                  users[user?.uid]
+                    ?.taskCompletions || {};
 
-              <h3 className="home-memory-title">
-                {memoryOfTheDay?.title ||
-                  "A moment worth keeping"}
-              </h3>
+                const theirs =
+                  users[partner?.uid]
+                    ?.taskCompletions || {};
 
-              <p className="home-memory-caption">
-                {memoryOfTheDay?.caption ||
-                  memoryOfTheDay?.text ||
-                  "Some memories deserve a little more space."}
-              </p>
+                const active =
+                  Object.values(mine).some(
+                    Boolean
+                  ) ||
+                  Object.values(theirs).some(
+                    Boolean
+                  );
 
-              <div className="home-memory-link">
-                <span>
-                  View memory vault
-                </span>
+                return (
+                  <span
+                    key={key}
+                    className={
+                      active
+                        ? "is-active"
+                        : ""
+                    }
+                  />
+                );
+              }
+            )}
 
-                <span>→</span>
-              </div>
-            </div>
-          </GlassCard>
-        </motion.div>
+          </div>
 
-      </div>
+        </GlassCard>
 
+      </section>
 
       {/* =====================================================
-          BOTTOM
+          FOOTER
       ===================================================== */}
 
-      <motion.div
-        className="home-bottom-note"
-        initial={{
-          opacity: 0,
-        }}
-        animate={{
-          opacity: 1,
-        }}
-        transition={{
-          delay: 0.8,
-          duration: 0.8,
-        }}
-      >
-        <span className="home-bottom-line" />
-        <span>made for two</span>
-        <span className="home-bottom-line" />
-      </motion.div>
+      <footer className="home-footer">
+        <span />
+        <p>
+          made for two · one little world
+        </p>
+        <span />
+      </footer>
 
     </div>
   );
