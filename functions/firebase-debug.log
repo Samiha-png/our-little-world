@@ -1,0 +1,36 @@
+[debug] [2026-10-14T07:43:43.540Z] ----------------------------------------------------------------------
+[debug] [2026-10-14T07:43:43.545Z] Command:       C:\Program Files\nodejs\node.exe C:\Users\Bebo\AppData\Roaming\npm\node_modules\firebase-tools\lib\bin\firebase.js deploy --only functions:sendPartnerPushNotification
+[debug] [2026-10-14T07:43:43.546Z] CLI Version:   15.33.0
+[debug] [2026-10-14T07:43:43.546Z] Platform:      win32
+[debug] [2026-10-14T07:43:43.546Z] Node Version:  v26.7.0
+[debug] [2026-10-14T07:43:43.547Z] Detected Agent: unknown
+[debug] [2026-10-14T07:43:43.547Z] Time:          Wed Oct 14 2026 12:43:43 GMT+0500 (Pakistan Standard Time)
+[debug] [2026-10-14T07:43:43.547Z] ----------------------------------------------------------------------
+[debug] 
+[debug] [2026-10-14T07:44:43.207Z] > command requires scopes: ["email","openid","https://www.googleapis.com/auth/cloudplatformprojects.readonly","https://www.googleapis.com/auth/firebase","https://www.googleapis.com/auth/cloud-platform"]
+[debug] [2026-10-14T07:44:43.208Z] > authorizing via signed-in user (himaglow.store@gmail.com)
+[debug] [2026-10-14T07:44:43.208Z] [iam] checking project our-little-space-6f128 for permissions ["cloudfunctions.functions.create","cloudfunctions.functions.delete","cloudfunctions.functions.get","cloudfunctions.functions.list","cloudfunctions.functions.update","cloudfunctions.operations.get","firebase.projects.get"]
+[debug] [2026-10-14T07:44:43.258Z] Checked if tokens are valid: true, expires at: 1791966812580
+[debug] [2026-10-14T07:44:43.258Z] Checked if tokens are valid: true, expires at: 1791966812580
+[debug] [2026-10-14T07:44:43.262Z] >>> [apiv2][query] POST https://cloudresourcemanager.googleapis.com/v1/projects/our-little-space-6f128:testIamPermissions [none]
+[debug] [2026-10-14T07:44:43.263Z] >>> [apiv2][(partial)header] POST https://cloudresourcemanager.googleapis.com/v1/projects/our-little-space-6f128:testIamPermissions  x-goog-user-project=our-little-space-6f128
+[debug] [2026-10-14T07:44:43.263Z] >>> [apiv2][body] POST https://cloudresourcemanager.googleapis.com/v1/projects/our-little-space-6f128:testIamPermissions {"permissions":["cloudfunctions.functions.create","cloudfunctions.functions.delete","cloudfunctions.functions.get","cloudfunctions.functions.list","cloudfunctions.functions.update","cloudfunctions.operations.get","firebase.projects.get"]}
+[debug] [2026-10-14T07:44:44.977Z] <<< [apiv2][status] POST https://cloudresourcemanager.googleapis.com/v1/projects/our-little-space-6f128:testIamPermissions 200
+[debug] [2026-10-14T07:44:44.978Z] <<< [apiv2][body] POST https://cloudresourcemanager.googleapis.com/v1/projects/our-little-space-6f128:testIamPermissions {"permissions":["cloudfunctions.functions.create","cloudfunctions.functions.delete","cloudfunctions.functions.get","cloudfunctions.functions.list","cloudfunctions.functions.update","cloudfunctions.operations.get","firebase.projects.get"]}
+[debug] [2026-10-14T07:44:44.979Z] Checked if tokens are valid: true, expires at: 1791966812580
+[debug] [2026-10-14T07:44:44.980Z] Checked if tokens are valid: true, expires at: 1791966812580
+[debug] [2026-10-14T07:44:44.980Z] >>> [apiv2][query] POST https://iam.googleapis.com/v1/projects/our-little-space-6f128/serviceAccounts/our-little-space-6f128@appspot.gserviceaccount.com:testIamPermissions [none]
+[debug] [2026-10-14T07:44:44.981Z] >>> [apiv2][body] POST https://iam.googleapis.com/v1/projects/our-little-space-6f128/serviceAccounts/our-little-space-6f128@appspot.gserviceaccount.com:testIamPermissions {"permissions":["iam.serviceAccounts.actAs"]}
+[debug] [2026-10-14T07:44:46.511Z] <<< [apiv2][status] POST https://iam.googleapis.com/v1/projects/our-little-space-6f128/serviceAccounts/our-little-space-6f128@appspot.gserviceaccount.com:testIamPermissions 200
+[debug] [2026-10-14T07:44:46.511Z] <<< [apiv2][body] POST https://iam.googleapis.com/v1/projects/our-little-space-6f128/serviceAccounts/our-little-space-6f128@appspot.gserviceaccount.com:testIamPermissions {"permissions":["iam.serviceAccounts.actAs"]}
+[info] 
+[info] === Deploying to 'our-little-space-6f128'...
+[info] 
+[info] i  deploying functions 
+[info] Running command: npm --prefix "$RESOURCE_DIR" run lint
+[debug] [2026-10-14T07:45:33.211Z] Error: Timed out.
+    at Timeout._onTimeout (C:\Users\Bebo\AppData\Roaming\npm\node_modules\firebase-tools\lib\utils.js:298:49)
+    at listOnTimeout (node:internal/timers:685:17)
+    at process.processTimers (node:internal/timers:618:7)
+[error] 
+[error] Error: An unexpected error has occurred.

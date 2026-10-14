@@ -10,11 +10,11 @@ import { AnimatePresence } from "framer-motion";
 
 import { useAuth } from "./hooks/useAuth";
 import { useSpace } from "./hooks/useSpace";
-
+import { listenForForegroundMessages } from "./services/notifications";
 import AnimatedBackground from "./components/AnimatedBackground";
 import FloatingNav from "./components/FloatingNav";
 import PageTransition from "./components/PageTransition";
-
+import NotificationBell from "./components/NotificationBell";
 import Auth from "./pages/Auth";
 import SpaceGate from "./pages/SpaceGate";
 import Landing from "./pages/Landing";
@@ -149,6 +149,72 @@ export default function App() {
     profile?.settings,
   ]);
 
+  /* ============================================================
+   FOREGROUND PUSH NOTIFICATIONS
+============================================================ */
+
+React.useEffect(() => {
+  if (!user?.uid) return;
+  if (profile?.settings?.notifications !== true) return;
+  if (!("Notification" in window)) return;
+  if (Notification.permission !== "granted") return;
+
+  let cancelled = false;
+  let unsubscribe = () => {};
+
+  listenForForegroundMessages((message) => {
+    if (cancelled) return;
+
+    try {
+      const notification = new Notification(
+        message.title || "Our Little World ♥",
+        {
+          body: message.body || "You have a new notification.",
+          icon: "/favicon.ico",
+        }
+      );
+
+      notification.onclick = () => {
+        window.focus();
+
+        try {
+          const target = new URL(
+            message.url || "/home",
+            window.location.origin
+          );
+
+          if (target.origin === window.location.origin) {
+            window.location.assign(
+              target.pathname + target.search + target.hash
+            );
+          }
+        } catch (error) {
+          console.error("Invalid notification URL:", error);
+        }
+
+        notification.close();
+      };
+    } catch (error) {
+      console.error("Could not show push notification:", error);
+    }
+  })
+    .then((stopListening) => {
+      if (cancelled) {
+        stopListening();
+      } else {
+        unsubscribe = stopListening;
+      }
+    })
+    .catch((error) => {
+      console.error("Foreground notification listener failed:", error);
+    });
+
+  return () => {
+    cancelled = true;
+    unsubscribe();
+  };
+}, [user?.uid, profile?.settings?.notifications]);
+
   /* =========================================================================
      AUTH LOADING
   ========================================================================== */
@@ -250,6 +316,11 @@ export default function App() {
       <FloatingNav
         avatarLabel={avatarLabel}
       />
+
+      <NotificationBell
+  spaceId={spaceId}
+  uid={user.uid}
+/>
 
       <AnimatePresence mode="wait">
         <Routes

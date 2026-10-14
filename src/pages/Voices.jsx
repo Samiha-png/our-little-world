@@ -1,1101 +1,942 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { motion, AnimatePresence } from "framer-motion";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AnimatePresence, motion } from "framer-motion";
 import GlassCard from "../components/GlassCard";
-
 import {
   listenNotes,
   addVoiceNote,
   deleteNote,
+  renameVoiceNote,
 } from "../services/data";
-
 import "./Voices.css";
 
+/* ------------------------------------------------------------------ */
+/*  Prompts shown above the recorder                                   */
+/* ------------------------------------------------------------------ */
 const VOICE_PROMPTS = [
-  {
-    icon: "💭",
-    label: "Something on my mind",
-  },
-  {
-    icon: "🤍",
-    label: "Just wanted to say hi",
-  },
-  {
-    icon: "✨",
-    label: "Something good happened",
-  },
-  {
-    icon: "🫶",
-    label: "I need some support",
-  },
-  {
-    icon: "🌙",
-    label: "Goodnight message",
-  },
-  {
-    icon: "🎙",
-    label: "Just talk",
-  },
+  { icon: "💭", label: "Something on my mind" },
+  { icon: "🤍", label: "Just wanted to say hi" },
+  { icon: "✨", label: "Something good happened" },
+  { icon: "🫶", label: "I need some support" },
+  { icon: "🌙", label: "Goodnight message" },
+  { icon: "🎙️", label: "Just talk" },
 ];
+
+/* ------------------------------------------------------------------ */
+/*  Helpers                                                            */
+/* ------------------------------------------------------------------ */
+const shuffleArray = (items) => {
+  const result = [...items];
+  for (let i = result.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [result[i], result[j]] = [result[j], result[i]];
+  }
+  return result;
+};
 
 export default function Voices({ ctx }) {
   const { user, spaceId, profile } = ctx;
 
+  /* ----------------------------- state ---------------------------- */
   const [notes, setNotes] = useState([]);
-
   const [isRecording, setIsRecording] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [savingVoice, setSavingVoice] = useState(false);
-
   const [selectedPrompt, setSelectedPrompt] = useState("");
   const [voiceError, setVoiceError] = useState("");
-
   const [deletingNoteId, setDeletingNoteId] = useState(null);
+  const [renamingNoteId, setRenamingNoteId] = useState(null);
   const [playingNoteId, setPlayingNoteId] = useState(null);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [audioDuration, setAudioDuration] = useState(0);
+  const [repeatMode, setRepeatMode] = useState("off"); // off | one | all
+  const [shuffle, setShuffle] = useState(false);
+  const [queueIds, setQueueIds] = useState([]);
+  const [isPlaying, setIsPlaying] = useState(false);
 
+  /* ----------------------------- refs ----------------------------- */
   const recorderRef = useRef(null);
   const streamRef = useRef(null);
   const chunksRef = useRef([]);
   const recordingTimerRef = useRef(null);
   const recordingStartedAtRef = useRef(0);
-
   const audioRefs = useRef({});
+  const queueRef = useRef([]);
+  const repeatRef = useRef("off");
+  const shuffleRef = useRef(false);
+  const playingIdRef = useRef(null);
 
   const myName =
-    profile?.displayName ||
-    user?.email?.split("@")[0] ||
-    "You";
+    profile?.displayName || user?.email?.split("@")[0] || "You";
 
-  /* =========================================================
-     NOTES LISTENER
-  ========================================================= */
-
+  /* --------------------------- data sync -------------------------- */
   useEffect(() => {
     if (!spaceId) return undefined;
-
-    const unsubscribe = listenNotes(spaceId, setNotes);
-
-    return () => {
-      unsubscribe?.();
-    };
+    return listenNotes(spaceId, setNotes);
   }, [spaceId]);
 
-  /* =========================================================
-     VOICE NOTES ONLY
-  ========================================================= */
-
-  const voiceNotes = useMemo(() => {
-    return notes.filter(
-      (note) =>
-        note.type === "voice" &&
-        note.audioUrl
-    );
-  }, [notes]);
-
-  /* =========================================================
-     CLEANUP
-  ========================================================= */
+  const voiceNotes = useMemo(
+    () => notes.filter((note) => note.type === "voice" && note.audioUrl),
+    [notes]
+  );
 
   useEffect(() => {
-    return () => {
+    queueRef.current = queueIds;
+  }, [queueIds]);
+  useEffect(() => {
+    repeatRef.current = repeatMode;
+  }, [repeatMode]);
+  useEffect(() => {
+    shuffleRef.current = shuffle;
+  }, [shuffle]);
+  useEffect(() => {
+    playingIdRef.current = playingNoteId;
+  }, [playingNoteId]);
+
+  /* --------------------------- cleanup ---------------------------- */
+  useEffect(
+    () => () => {
       if (recordingTimerRef.current) {
-        window.clearInterval(
-          recordingTimerRef.current
-        );
+        window.clearInterval(recordingTimerRef.current);
       }
+      streamRef.current?.getTracks?.().forEach((track) => track.stop());
+      Object.values(audioRefs.current).forEach((audio) => {
+        if (audio) audio.pause();
+      });
+    },
+    []
+  );
 
-      streamRef.current
-        ?.getTracks?.()
-        .forEach((track) => {
-          track.stop();
-        });
+  /* -------------------------- formatters -------------------------- */
+  const formatDuration = (seconds) => {
+    const safe = Math.max(0, Math.floor(Number(seconds) || 0));
+    return `${String(Math.floor(safe / 60)).padStart(2, "0")}:${String(
+      safe % 60
+    ).padStart(2, "0")}`;
+  };
 
-      recorderRef.current = null;
-      streamRef.current = null;
-    };
+  const formatDate = (value) => {
+    if (!value) return "Recently saved";
+    try {
+      const date =
+        typeof value?.toDate === "function"
+          ? value.toDate()
+          : new Date(value);
+      if (Number.isNaN(date.getTime())) return "Recently saved";
+      return date.toLocaleDateString(undefined, {
+        month: "short",
+        day: "numeric",
+        year: "numeric",
+      });
+    } catch {
+      return "Recently saved";
+    }
+  };
+
+  /* --------------------------- playback --------------------------- */
+  const stopAllAudio = useCallback((exceptId = null) => {
+    Object.entries(audioRefs.current).forEach(([id, audio]) => {
+      if (audio && id !== exceptId) audio.pause();
+    });
   }, []);
 
-  /* =========================================================
-     RECORDING
-  ========================================================= */
+  const playNote = useCallback(
+    async (noteId, nextQueue) => {
+      const audio = audioRefs.current[noteId];
+      if (!audio) return;
 
+      stopAllAudio(noteId);
+
+      if (Array.isArray(nextQueue)) {
+        queueRef.current = nextQueue;
+        setQueueIds(nextQueue);
+      }
+
+      playingIdRef.current = noteId;
+      setPlayingNoteId(noteId);
+
+      try {
+        await audio.play();
+        setIsPlaying(true);
+      } catch (error) {
+        console.error("[Voices] playback failed", error);
+        setIsPlaying(false);
+        setVoiceError(
+          "This recording could not be played. Please check your connection and try again."
+        );
+      }
+    },
+    [stopAllAudio]
+  );
+
+  const playAll = useCallback(() => {
+    if (!voiceNotes.length) return;
+    const ids = voiceNotes.map((note) => note.id);
+    const queue = shuffleRef.current ? shuffleArray(ids) : ids;
+    playNote(queue[0], queue);
+  }, [voiceNotes, playNote]);
+
+  const handleEnded = useCallback(
+    (noteId) => {
+      const queue = queueRef.current;
+      const currentRepeat = repeatRef.current;
+      const audio = audioRefs.current[noteId];
+
+      if (currentRepeat === "one" && audio) {
+        audio.currentTime = 0;
+        audio
+          .play()
+          .then(() => setIsPlaying(true))
+          .catch(() => setIsPlaying(false));
+        return;
+      }
+
+      const currentIndex = queue.indexOf(noteId);
+      const nextId = currentIndex >= 0 ? queue[currentIndex + 1] : null;
+
+      if (nextId) {
+        playNote(nextId);
+        return;
+      }
+
+      if (currentRepeat === "all" && queue.length) {
+        const nextQueue = shuffleRef.current
+          ? shuffleArray(queue)
+          : queue;
+        playNote(nextQueue[0], nextQueue);
+        return;
+      }
+
+      setIsPlaying(false);
+      setPlayingNoteId(null);
+      setCurrentTime(0);
+    },
+    [playNote]
+  );
+
+  /* -------------------------- recording --------------------------- */
   async function startVoiceRecording() {
     if (isRecording || savingVoice) return;
-
     setVoiceError("");
 
-    if (!navigator.mediaDevices?.getUserMedia) {
+    if (
+      !navigator.mediaDevices?.getUserMedia ||
+      typeof MediaRecorder === "undefined"
+    ) {
       setVoiceError(
-        "Voice recording is not supported by this browser."
+        "Voice recording is not supported in this browser. Try the latest Chrome or Edge."
       );
       return;
     }
 
     try {
-      const stream =
-        await navigator.mediaDevices.getUserMedia({
-          audio: true,
-        });
-
-      const mimeCandidates = [
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: true,
+      });
+      const candidates = [
         "audio/webm;codecs=opus",
         "audio/webm",
         "audio/mp4",
       ];
-
-      const supportedMime =
-        mimeCandidates.find((type) =>
-          typeof MediaRecorder !== "undefined" &&
-          MediaRecorder.isTypeSupported?.(type)
-        );
-
-      const recorder = supportedMime
-        ? new MediaRecorder(stream, {
-            mimeType: supportedMime,
-          })
+      const mimeType = candidates.find((type) =>
+        MediaRecorder.isTypeSupported?.(type)
+      );
+      const recorder = mimeType
+        ? new MediaRecorder(stream, { mimeType })
         : new MediaRecorder(stream);
 
       chunksRef.current = [];
       streamRef.current = stream;
       recorderRef.current = recorder;
+      recordingStartedAtRef.current = Date.now();
 
       recorder.ondataavailable = (event) => {
-        if (event.data?.size) {
-          chunksRef.current.push(event.data);
-        }
+        if (event.data?.size) chunksRef.current.push(event.data);
       };
 
       recorder.onerror = () => {
         setVoiceError(
-          "Something went wrong while recording."
+          "Something went wrong while recording. Please try again."
         );
-
         setIsRecording(false);
       };
 
       recorder.onstop = async () => {
         if (recordingTimerRef.current) {
-          window.clearInterval(
-            recordingTimerRef.current
-          );
-
-          recordingTimerRef.current = null;
+          window.clearInterval(recordingTimerRef.current);
         }
+        recordingTimerRef.current = null;
 
-        streamRef.current
-          ?.getTracks?.()
-          .forEach((track) => {
-            track.stop();
-          });
-
-        const blob = new Blob(
-          chunksRef.current,
-          {
-            type:
-              recorder.mimeType ||
-              "audio/webm",
-          }
-        );
-
-        const elapsedSeconds = Math.max(
-          1,
-          Math.round(
-            (Date.now() -
-              recordingStartedAtRef.current) /
-              1000
-          )
-        );
-
-        chunksRef.current = [];
-        recorderRef.current = null;
+        streamRef.current?.getTracks?.().forEach((track) => track.stop());
         streamRef.current = null;
 
-        setIsRecording(false);
-        setRecordingSeconds(elapsedSeconds);
+        const duration = Math.max(
+          1,
+          Math.round(
+            (Date.now() - recordingStartedAtRef.current) / 1000
+          )
+        );
+        const blob = new Blob(chunksRef.current, {
+          type: recorder.mimeType || "audio/webm",
+        });
 
         if (!blob.size) {
           setVoiceError(
-            "No audio was captured. Please try again."
+            "No audio was captured. Please check your microphone and try again."
           );
+          setIsRecording(false);
           return;
         }
 
-        await saveRecordedVoice(
-          blob,
-          elapsedSeconds
+        const extension = blob.type.includes("mp4") ? "m4a" : "webm";
+        const file = new File(
+          [blob],
+          `voice-note-${Date.now()}.${extension}`,
+          { type: blob.type }
         );
+
+        setIsRecording(false);
+        setSavingVoice(true);
+
+        try {
+          await addVoiceNote(spaceId, user.uid, myName, {
+            file,
+            duration,
+          });
+          setSelectedPrompt("");
+        } catch (error) {
+          console.error("[Voices] save failed", error);
+          setVoiceError(
+            error?.message ||
+              "Couldn't save your voice note. Please try again."
+          );
+        } finally {
+          setSavingVoice(false);
+          setRecordingSeconds(0);
+        }
       };
 
-      recorder.start(250);
-
-      recordingStartedAtRef.current =
-        Date.now();
-
-      setRecordingSeconds(0);
+      recorder.start();
       setIsRecording(true);
-
-      recordingTimerRef.current =
-        window.setInterval(() => {
-          setRecordingSeconds(
-            (seconds) => seconds + 1
-          );
-        }, 1000);
-    } catch (error) {
-      console.error(
-        "[Voices] microphone access failed",
-        error
-      );
-
-      if (
-        error?.name ===
-        "NotAllowedError"
-      ) {
-        setVoiceError(
-          "Microphone permission was blocked. Allow microphone access and try again."
-        );
-      } else if (
-        error?.name ===
-        "NotFoundError"
-      ) {
-        setVoiceError(
-          "No microphone was found on this device."
-        );
-      } else {
-        setVoiceError(
-          error?.message ||
-            "Couldn't access your microphone."
-        );
-      }
-    }
-  }
-
-  async function saveRecordedVoice(
-    blob,
-    duration
-  ) {
-    if (!spaceId || !user?.uid) {
-      setVoiceError(
-        "Your space is not ready yet."
-      );
-      return;
-    }
-
-    setSavingVoice(true);
-    setVoiceError("");
-
-    try {
-      const isMp4 =
-        blob.type.includes("mp4");
-
-      const extension = isMp4
-        ? "m4a"
-        : "webm";
-
-      const file = new File(
-        [blob],
-        `voice-note-${Date.now()}.${extension}`,
-        {
-          type:
-            blob.type ||
-            "audio/webm",
-        }
-      );
-
-      await addVoiceNote(
-        spaceId,
-        user.uid,
-        myName,
-        {
-          file,
-          duration,
-        }
-      );
-
       setRecordingSeconds(0);
-    } catch (error) {
-      console.error(
-        "[Voices] voice note save failed",
-        error
-      );
 
+      recordingTimerRef.current = window.setInterval(() => {
+        setRecordingSeconds(
+          Math.floor((Date.now() - recordingStartedAtRef.current) / 1000)
+        );
+      }, 1000);
+    } catch (error) {
+      console.error("[Voices] microphone error", error);
       setVoiceError(
-        error?.message ||
-          "Couldn't save this voice note."
+        error?.name === "NotAllowedError"
+          ? "Please allow microphone access in your browser settings."
+          : "Couldn't access the microphone. Please check your device."
       );
-    } finally {
-      setSavingVoice(false);
     }
   }
 
   function stopVoiceRecording() {
-    if (!recorderRef.current) return;
-
-    try {
+    if (recordingTimerRef.current) {
+      window.clearInterval(recordingTimerRef.current);
+    }
+    recordingTimerRef.current = null;
+    if (
+      recorderRef.current &&
+      recorderRef.current.state !== "inactive"
+    ) {
       recorderRef.current.stop();
-    } catch (error) {
-      console.error(
-        "[Voices] stop recording failed",
-        error
-      );
-
-      setIsRecording(false);
-      setVoiceError(
-        "Couldn't stop the recording."
-      );
     }
   }
 
-  /* =========================================================
-     DELETE
-  ========================================================= */
-
+  /* ----------------------- delete / rename ------------------------ */
   async function handleDelete(note) {
+    if (deletingNoteId || note.authorUid !== user?.uid) return;
     if (
-      deletingNoteId ||
-      note.authorUid !== user?.uid
+      !window.confirm(
+        "Delete this voice note? This removes it from the shared library."
+      )
     ) {
       return;
     }
 
-    const confirmed = window.confirm(
-      "Delete this voice note?"
-    );
-
-    if (!confirmed) return;
-
+    setVoiceError("");
     setDeletingNoteId(note.id);
 
-    try {
-      await deleteNote(
-        spaceId,
-        note.id
-      );
-    } catch (error) {
-      console.error(
-        "[Voices] delete failed",
-        error
-      );
+    if (playingNoteId === note.id) {
+      audioRefs.current[note.id]?.pause();
+      setPlayingNoteId(null);
+      setIsPlaying(false);
+    }
 
-      setVoiceError(
-        error?.message ||
-          "Couldn't delete this voice note."
-      );
+    try {
+      await deleteNote(spaceId, note.id);
+      setQueueIds((current) => current.filter((id) => id !== note.id));
+    } catch (error) {
+      console.error("[Voices] delete failed", error);
+      setVoiceError(error?.message || "Couldn't delete this voice note.");
     } finally {
       setDeletingNoteId(null);
     }
   }
 
-  /* =========================================================
-     AUDIO
-  ========================================================= */
+  async function handleRename(note) {
+    if (note.authorUid !== user?.uid || renamingNoteId) return;
 
-  function handlePlay(noteId) {
-    setPlayingNoteId(noteId);
-  }
-
-  function handlePause(noteId) {
-    if (playingNoteId === noteId) {
-      setPlayingNoteId(null);
-    }
-  }
-
-  function handleEnded(noteId) {
-    if (playingNoteId === noteId) {
-      setPlayingNoteId(null);
-    }
-  }
-
-  /* =========================================================
-     HELPERS
-  ========================================================= */
-
-  function formatDuration(seconds) {
-    const safe = Math.max(
-      0,
-      Number(seconds) || 0
+    const existing = note.title || "Voice note";
+    const nextTitle = window.prompt(
+      "Rename this voice note:",
+      existing
     );
+    if (nextTitle === null) return;
 
-    const minutes = Math.floor(
-      safe / 60
-    );
+    const title = nextTitle.trim().slice(0, 80);
+    if (!title) {
+      setVoiceError("A voice note title cannot be empty.");
+      return;
+    }
 
-    const remaining = safe % 60;
-
-    return `${String(minutes).padStart(
-      2,
-      "0"
-    )}:${String(remaining).padStart(
-      2,
-      "0"
-    )}`;
-  }
-
-  function formatNoteDate(value) {
-    if (!value) return "Just now";
+    setVoiceError("");
+    setRenamingNoteId(note.id);
 
     try {
-      const date =
-        typeof value?.toDate ===
-        "function"
-          ? value.toDate()
-          : new Date(value);
-
-      if (
-        Number.isNaN(
-          date.getTime()
-        )
-      ) {
-        return "Recently";
-      }
-
-      return date.toLocaleDateString(
-        undefined,
-        {
-          day: "numeric",
-          month: "short",
-          year: "numeric",
-        }
+      await renameVoiceNote(spaceId, note.id, user.uid, title);
+    } catch (error) {
+      console.error("[Voices] rename failed", error);
+      setVoiceError(
+        error?.message || "Couldn't rename this voice note."
       );
-    } catch {
-      return "Recently";
+    } finally {
+      setRenamingNoteId(null);
     }
   }
 
-  function formatNoteTime(value) {
-    if (!value) return "";
+  /* --------------------------- controls --------------------------- */
+  function togglePlay(note) {
+    const audio = audioRefs.current[note.id];
+    if (!audio) return;
 
-    try {
-      const date =
-        typeof value?.toDate ===
-        "function"
-          ? value.toDate()
-          : new Date(value);
-
-      if (
-        Number.isNaN(
-          date.getTime()
-        )
-      ) {
-        return "";
-      }
-
-      return date.toLocaleTimeString(
-        undefined,
-        {
-          hour: "numeric",
-          minute: "2-digit",
-        }
-      );
-    } catch {
-      return "";
+    if (playingNoteId === note.id && !audio.paused) {
+      audio.pause();
+      setIsPlaying(false);
+    } else {
+      const existingQueue = queueRef.current;
+      const queue = existingQueue.includes(note.id)
+        ? existingQueue
+        : [note.id];
+      playNote(note.id, queue);
     }
   }
 
+  function toggleMasterPlayback() {
+    if (isPlaying && playingNoteId) {
+      audioRefs.current[playingNoteId]?.pause();
+      setIsPlaying(false);
+      return;
+    }
+    if (playingNoteId && audioRefs.current[playingNoteId]) {
+      playNote(playingNoteId);
+      return;
+    }
+    playAll();
+  }
+
+  function toggleShuffle() {
+    setShuffle((current) => {
+      const next = !current;
+      if (next && queueRef.current.length > 1) {
+        const currentId = playingIdRef.current;
+        const rest = shuffleArray(
+          queueRef.current.filter((id) => id !== currentId)
+        );
+        const newQueue = currentId ? [currentId, ...rest] : rest;
+        queueRef.current = newQueue;
+        setQueueIds(newQueue);
+      }
+      return next;
+    });
+  }
+
+  function cycleRepeat() {
+    setRepeatMode((current) =>
+      current === "off" ? "all" : current === "all" ? "one" : "off"
+    );
+  }
+
+  const activeNote = voiceNotes.find(
+    (note) => note.id === playingNoteId
+  );
+
+  /* ----------------------------- view ----------------------------- */
   return (
     <div className="page-container voices-page">
+      <div className="voices-orb voices-orb-one" aria-hidden="true" />
+      <div className="voices-orb voices-orb-two" aria-hidden="true" />
 
-      {/* =====================================================
-          AMBIENT BACKGROUND
-      ===================================================== */}
-
-      <div className="voices-orb voices-orb-one" />
-      <div className="voices-orb voices-orb-two" />
-      <div className="voices-grid" />
-
-      {/* =====================================================
-          HEADER
-      ===================================================== */}
-
+      {/* Hero */}
       <motion.header
-        className="voices-header"
-        initial={{
-          opacity: 0,
-          y: 20,
-        }}
-        animate={{
-          opacity: 1,
-          y: 0,
-        }}
-        transition={{
-          duration: 0.6,
-        }}
+        className="voices-hero"
+        initial={{ opacity: 0, y: 18 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.45 }}
       >
-        <div className="voices-header-copy">
-          <div className="voices-overline">
-            <span className="voices-overline-line" />
-            OUR LITTLE WORLD
-          </div>
-
-          <h1 className="voices-title">
-            Little <em>Voices</em>
+        <div className="voices-hero-copy">
+          <p className="eyebrow">little moments, saved forever</p>
+          <h1>
+            Voice <em>Notes</em>
           </h1>
-
-          <p className="voices-subtitle">
-            The things that feel better
-            when they&apos;re spoken instead
-            of typed.
+          <p>
+            Save a voice, a feeling, or a tiny moment. Your recordings
+            stay in your shared space so you can listen again anytime.
           </p>
+          <div className="voices-hero-stats">
+            <span>
+              🎙️ {voiceNotes.length} saved{" "}
+              {voiceNotes.length === 1 ? "recording" : "recordings"}
+            </span>
+            <span>☁️ Synced to your space</span>
+          </div>
         </div>
-
-        <div className="voices-stat">
-          <span>voice library</span>
-
-          <strong>
-            {voiceNotes.length}
-          </strong>
-
-          <small>
-            {voiceNotes.length === 1
-              ? "recording"
-              : "recordings"}
-          </small>
+        <div className="voices-hero-art" aria-hidden="true">
+          <span className="voices-art-ring ring-one" />
+          <span className="voices-art-ring ring-two" />
+          <span className="voices-art-mic">♫</span>
+          <span className="voices-art-spark spark-one">✦</span>
+          <span className="voices-art-spark spark-two">♡</span>
         </div>
       </motion.header>
 
-      {/* =====================================================
-          RECORDER
-      ===================================================== */}
-
+      {/* Recorder */}
       <motion.section
         className="voices-recorder-section"
-        initial={{
-          opacity: 0,
-          y: 24,
-        }}
-        animate={{
-          opacity: 1,
-          y: 0,
-        }}
-        transition={{
-          delay: 0.08,
-          duration: 0.6,
-        }}
+        initial={{ opacity: 0, y: 20 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ delay: 0.08, duration: 0.45 }}
       >
-        <GlassCard
-          accent="samiha"
-          className={
-            "voices-recorder-card" +
-            (isRecording
-              ? " is-recording"
-              : "")
-          }
-        >
-          <div className="voices-recorder-glow" />
-
-          <div className="voices-recorder-top">
-
-            <div className="voices-recorder-copy">
-              <span className="voices-microphone">
-                {isRecording
-                  ? "◉"
-                  : "🎙"}
-              </span>
-
-              <div>
-                <p className="eyebrow">
-                  {isRecording
-                    ? "recording now"
-                    : "leave a voice"}
-                </p>
-
-                <h2>
-                  {isRecording
-                    ? "I&apos;m listening..."
-                    : "Say it out loud."}
-                </h2>
-
-                <p>
-                  {isRecording
-                    ? "Take your time. Your voice is being captured."
-                    : "A small voice note can say what a text sometimes can&apos;t."}
-                </p>
-              </div>
+        <GlassCard accent="samiha" className="voices-recorder-card">
+          <div className="voices-section-heading">
+            <div>
+              <p className="eyebrow">make a little memory</p>
+              <h2>
+                Record a <em>voice</em>
+              </h2>
             </div>
-
-            <div className="voices-recorder-status">
-              <span
-                className={
-                  "voices-timer" +
-                  (isRecording
-                    ? " is-active"
-                    : "")
-                }
-              >
-                {formatDuration(
-                  recordingSeconds
-                )}
-              </span>
-
-              <span className="voices-status-label">
-                {savingVoice
-                  ? "Saving..."
-                  : isRecording
-                  ? "Live"
-                  : "Ready"}
-              </span>
-            </div>
+            <span className="voices-live-pill">
+              <i /> PRIVATE TO YOUR SPACE
+            </span>
           </div>
 
-          {/* PROMPTS */}
+          <p className="voices-intro">
+            Choose a little prompt if you want, then press record when
+            you're ready.
+          </p>
 
           <div className="voices-prompts">
-            <div className="voices-prompts-label">
-              <span>Need a little starting point?</span>
-              <span>optional</span>
-            </div>
-
-            <div className="voices-prompt-grid">
-              {VOICE_PROMPTS.map(
-                (prompt) => {
-                  const active =
-                    selectedPrompt ===
-                    prompt.label;
-
-                  return (
-                    <button
-                      key={prompt.label}
-                      type="button"
-                      className={
-                        "voices-prompt" +
-                        (active
-                          ? " is-active"
-                          : "")
-                      }
-                      onClick={() =>
-                        setSelectedPrompt(
-                          active
-                            ? ""
-                            : prompt.label
-                        )
-                      }
-                      disabled={
-                        isRecording ||
-                        savingVoice
-                      }
-                      aria-pressed={
-                        active
-                      }
-                    >
-                      <span>
-                        {prompt.icon}
-                      </span>
-
-                      <strong>
-                        {prompt.label}
-                      </strong>
-                    </button>
-                  );
+            {VOICE_PROMPTS.map((prompt) => (
+              <button
+                key={prompt.label}
+                type="button"
+                className={`voices-prompt ${
+                  selectedPrompt === prompt.label ? "active" : ""
+                }`}
+                onClick={() =>
+                  setSelectedPrompt((current) =>
+                    current === prompt.label ? "" : prompt.label
+                  )
                 }
-              )}
-            </div>
+                disabled={isRecording || savingVoice}
+                aria-pressed={selectedPrompt === prompt.label}
+              >
+                <span>{prompt.icon}</span>
+                <strong>{prompt.label}</strong>
+              </button>
+            ))}
           </div>
-
-          {/* SELECTED PROMPT */}
 
           <AnimatePresence>
             {selectedPrompt && (
               <motion.div
                 className="voices-selected-prompt"
-                initial={{
-                  opacity: 0,
-                  y: -5,
-                }}
-                animate={{
-                  opacity: 1,
-                  y: 0,
-                }}
-                exit={{
-                  opacity: 0,
-                  y: -5,
-                }}
+                initial={{ opacity: 0, y: -4 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -4 }}
               >
-                <span>✦</span>
-
-                <span>
-                  {selectedPrompt}
-                </span>
+                <span>✦</span> Recording prompt:{" "}
+                <strong>{selectedPrompt}</strong>
               </motion.div>
             )}
           </AnimatePresence>
 
-          {/* RECORDER ACTION */}
-
-          <div className="voices-record-area">
-
-            <div
-              className={
-                "voices-wave" +
-                (isRecording
-                  ? " is-active"
-                  : "")
-              }
-              aria-hidden="true"
-            >
-              {Array.from({
-                length: 23,
-              }).map((_, index) => (
-                <span
+          <div
+            className={`voices-record-area ${
+              isRecording ? "is-recording" : ""
+            }`}
+          >
+            <div className="voices-wave" aria-hidden="true">
+              {Array.from({ length: 25 }, (_, index) => (
+                <i
                   key={index}
-                  style={{
-                    "--bar-index":
-                      index,
-                  }}
+                  style={{ "--bar-index": index }}
                 />
               ))}
             </div>
 
-            <button
-              type="button"
-              className={
-                "voices-record-button" +
-                (isRecording
-                  ? " is-recording"
-                  : "")
-              }
-              onClick={
-                isRecording
-                  ? stopVoiceRecording
-                  : startVoiceRecording
-              }
-              disabled={savingVoice}
-              aria-label={
-                isRecording
-                  ? "Stop recording"
-                  : "Start voice recording"
-              }
-            >
-              <span className="voices-record-button-inner">
-                <span className="voices-record-icon">
-                  {savingVoice
-                    ? "..."
-                    : isRecording
-                    ? "■"
-                    : "●"}
-                </span>
+            <div className="voices-record-status">
+              {isRecording ? (
+                <>
+                  <span className="voices-recording-dot" /> Recording in
+                  progress
+                </>
+              ) : savingVoice ? (
+                "Uploading securely…"
+              ) : (
+                "Ready whenever you are"
+              )}
+            </div>
 
+            <div className="voices-record-actions">
+              <button
+                type="button"
+                className={`voices-record-button ${
+                  isRecording ? "is-recording" : ""
+                }`}
+                onClick={
+                  isRecording ? stopVoiceRecording : startVoiceRecording
+                }
+                disabled={savingVoice}
+                aria-label={
+                  isRecording ? "Stop recording" : "Start recording"
+                }
+              >
                 <span>
-                  {savingVoice
-                    ? "Saving voice..."
-                    : isRecording
-                    ? "Stop recording"
-                    : "Start recording"}
+                  {savingVoice ? "…" : isRecording ? "■" : "●"}
                 </span>
-              </span>
-            </button>
+                {savingVoice
+                  ? "Saving voice…"
+                  : isRecording
+                  ? "Stop recording"
+                  : "Start recording"}
+              </button>
+              {isRecording && (
+                <span className="voices-record-timer">
+                  {formatDuration(recordingSeconds)}
+                </span>
+              )}
+            </div>
 
             <p className="voices-record-hint">
               {isRecording
-                ? "Tap stop when you&apos;re done."
-                : "Your recording will appear below after saving."}
+                ? "Tap stop when you're done."
+                : "Your recording will appear below after it uploads."}
             </p>
           </div>
 
           {voiceError && (
             <motion.div
               className="voices-error"
-              initial={{
-                opacity: 0,
-                y: -5,
-              }}
-              animate={{
-                opacity: 1,
-                y: 0,
-              }}
+              initial={{ opacity: 0, y: -4 }}
+              animate={{ opacity: 1, y: 0 }}
             >
               <span>!</span>
-              {voiceError}
+              <p>{voiceError}</p>
+              <button
+                type="button"
+                onClick={() => setVoiceError("")}
+                aria-label="Dismiss error"
+              >
+                ×
+              </button>
             </motion.div>
           )}
         </GlassCard>
       </motion.section>
 
-      {/* =====================================================
-          LIBRARY HEADER
-      ===================================================== */}
-
+      {/* Library */}
       <motion.section
         className="voices-library"
-        initial={{
-          opacity: 0,
-          y: 24,
-        }}
-        animate={{
-          opacity: 1,
-          y: 0,
-        }}
-        transition={{
-          delay: 0.15,
-          duration: 0.6,
-        }}
+        initial={{ opacity: 0, y: 20 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ delay: 0.14, duration: 0.45 }}
       >
         <div className="voices-library-heading">
           <div>
-            <p className="eyebrow">
-              saved in our space
-            </p>
-
+            <p className="eyebrow">saved in our space</p>
             <h2>
-              Voice <em>Library</em>
+              Your voice <em>library</em>
             </h2>
-
-            <p>
-              Every recording stays here so
-              you can come back and listen
-              whenever you want.
-            </p>
+            <p>Play one recording or let the whole playlist run.</p>
           </div>
-
           <div className="voices-library-count">
             <span>total</span>
             <strong>
-              {String(
-                voiceNotes.length
-              ).padStart(2, "0")}
+              {String(voiceNotes.length).padStart(2, "0")}
             </strong>
           </div>
         </div>
 
-        {/* =================================================
-            EMPTY
-        ================================================= */}
-
-        {voiceNotes.length === 0 && (
-          <motion.div
-            className="voices-empty"
-            initial={{
-              opacity: 0,
-              scale: 0.98,
-            }}
-            animate={{
-              opacity: 1,
-              scale: 1,
-            }}
-          >
-            <div className="voices-empty-icon">
-              <span>◌</span>
+        {voiceNotes.length > 0 && (
+          <div className="voices-playlist-toolbar">
+            <div className="voices-playlist-main">
+              <button
+                type="button"
+                className="voices-play-all"
+                onClick={toggleMasterPlayback}
+              >
+                {isPlaying ? "Ⅱ Pause" : "▶ Play all"}
+              </button>
+              <span>
+                {voiceNotes.length}{" "}
+                {voiceNotes.length === 1 ? "track" : "tracks"}
+              </span>
             </div>
-
-            <p className="eyebrow">
-              nothing here yet
-            </p>
-
-            <h3>
-              Your first little voice
-              is waiting.
-            </h3>
-
-            <p>
-              Record something above and
-              it will become part of your
-              shared voice library.
-            </p>
-          </motion.div>
+            <div className="voices-playlist-modes">
+              <button
+                type="button"
+                className={shuffle ? "active" : ""}
+                onClick={toggleShuffle}
+                aria-pressed={shuffle}
+                title="Shuffle playlist"
+              >
+                ⤨ <span>Shuffle</span>
+              </button>
+              <button
+                type="button"
+                className={repeatMode !== "off" ? "active" : ""}
+                onClick={cycleRepeat}
+                aria-pressed={repeatMode !== "off"}
+                title={`Repeat: ${repeatMode}`}
+              >
+                ↻{" "}
+                <span>
+                  {repeatMode === "one"
+                    ? "Repeat one"
+                    : repeatMode === "all"
+                    ? "Repeat all"
+                    : "Repeat off"}
+                </span>
+              </button>
+            </div>
+          </div>
         )}
 
-        {/* =================================================
-            VOICE GRID
-        ================================================= */}
-
-        {voiceNotes.length > 0 && (
+        {voiceNotes.length === 0 ? (
+          <motion.div
+            className="voices-empty"
+            initial={{ opacity: 0, scale: 0.98 }}
+            animate={{ opacity: 1, scale: 1 }}
+          >
+            <div className="voices-empty-icon">♫</div>
+            <h3>Your library is waiting</h3>
+            <p>
+              Record your first little voice memory and it will show up
+              here.
+            </p>
+          </motion.div>
+        ) : (
           <div className="voices-list">
-            {voiceNotes.map(
-              (note, index) => {
-                const mine =
-                  note.authorUid ===
-                  user?.uid;
+            {voiceNotes.map((note, index) => {
+              const mine = note.authorUid === user?.uid;
+              const isActive = playingNoteId === note.id;
+              const duration = isActive
+                ? audioDuration || Number(note.duration) || 0
+                : Number(note.duration) || 0;
+              const progress =
+                isActive && duration > 0
+                  ? Math.min(100, (currentTime / duration) * 100)
+                  : 0;
 
-                const isPlaying =
-                  playingNoteId ===
-                  note.id;
-
-                return (
-                  <motion.article
-                    key={note.id}
-                    className={
-                      "voice-library-card" +
-                      (isPlaying
-                        ? " is-playing"
-                        : "")
-                    }
-                    initial={{
-                      opacity: 0,
-                      y: 18,
-                    }}
-                    animate={{
-                      opacity: 1,
-                      y: 0,
-                    }}
-                    transition={{
-                      delay:
-                        index * 0.045,
-                      duration: 0.4,
-                    }}
+              return (
+                <motion.article
+                  key={note.id}
+                  className={`voice-library-card ${
+                    isActive ? "is-playing" : ""
+                  }`}
+                  initial={{ opacity: 0, y: 10 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{
+                    delay: Math.min(index * 0.035, 0.25),
+                  }}
+                >
+                  <div
+                    className={`voice-track-avatar ${
+                      mine ? "mine" : "partner"
+                    }`}
                   >
-                    <GlassCard
-                      accent={
-                        mine
-                          ? "samiha"
-                          : "him"
-                      }
-                      className="voice-card-inner"
-                    >
-                      <div className="voice-card-top">
+                    {mine
+                      ? "Y"
+                      : (note.authorName || "S")
+                          .charAt(0)
+                          .toUpperCase()}
+                  </div>
 
-                        <div className="voice-card-person">
-                          <div
-                            className={
-                              "voice-avatar" +
-                              (mine
-                                ? " mine"
-                                : "")
-                            }
-                          >
-                            {mine
-                              ? "Y"
-                              : (
-                                  note.authorName ||
-                                  "S"
-                                )
-                                  .charAt(0)
-                                  .toUpperCase()}
-                          </div>
-
-                          <div>
-                            <strong>
-                              {mine
-                                ? "You"
-                                : note.authorName ||
-                                  "Someone"}
-                            </strong>
-
-                            <span>
-                              {formatNoteDate(
-                                note.createdAt
-                              )}
-
-                              {formatNoteTime(
-                                note.createdAt
-                              ) &&
-                                ` · ${formatNoteTime(
-                                  note.createdAt
-                                )}`}
-                            </span>
-                          </div>
-                        </div>
-
-                        <div className="voice-card-duration">
-                          {formatDuration(
-                            note.duration
-                          )}
-                        </div>
+                  <div className="voice-track-main">
+                    <div className="voice-track-title-row">
+                      <div className="voice-track-title-wrap">
+                        <h3>{note.title || "Voice note"}</h3>
+                        <p>
+                          {mine ? "You" : note.authorName || "Someone"}{" "}
+                          <span>·</span> {formatDate(note.createdAt)}
+                        </p>
                       </div>
+                      <span className="voice-track-duration">
+                        {formatDuration(duration)}
+                      </span>
+                    </div>
 
-                      <div className="voice-card-player">
+                    <div className="voice-track-controls">
+                      <button
+                        type="button"
+                        className="voice-track-play"
+                        onClick={() => togglePlay(note)}
+                        aria-label={
+                          isActive && isPlaying
+                            ? "Pause voice note"
+                            : "Play voice note"
+                        }
+                      >
+                        {isActive && isPlaying ? "Ⅱ" : "▶"}
+                      </button>
 
-                        <div
-                          className={
-                            "voice-playing-icon" +
-                            (isPlaying
-                              ? " is-playing"
-                              : "")
+                      <div className="voice-track-timeline">
+                        <input
+                          aria-label={`Seek ${
+                            note.title || "voice note"
+                          }`}
+                          type="range"
+                          min="0"
+                          max={duration || 1}
+                          step="0.1"
+                          value={
+                            isActive
+                              ? Math.min(currentTime, duration || 0)
+                              : 0
                           }
-                        >
-                          {isPlaying
-                            ? "Ⅱ"
-                            : "▶"}
-                        </div>
-
-                        <div className="voice-player-copy">
-                          <span>
-                            {isPlaying
-                              ? "Playing voice note"
-                              : "Voice note"}
-                          </span>
-
-                          <div className="voice-mini-wave">
-                            {Array.from({
-                              length: 18,
-                            }).map(
-                              (_, bar) => (
-                                <i
-                                  key={bar}
-                                  className={
-                                    isPlaying
-                                      ? "active"
-                                      : ""
-                                  }
-                                  style={{
-                                    "--bar":
-                                      bar,
-                                  }}
-                                />
-                              )
-                            )}
-                          </div>
-                        </div>
-
-                        <audio
-                          ref={(element) => {
-                            audioRefs.current[
-                              note.id
-                            ] = element;
+                          style={{
+                            "--voice-progress": `${progress}%`,
                           }}
-                          controls
-                          preload="metadata"
-                          src={
-                            note.audioUrl
-                          }
-                          onPlay={() =>
-                            handlePlay(
-                              note.id
-                            )
-                          }
-                          onPause={() =>
-                            handlePause(
-                              note.id
-                            )
-                          }
-                          onEnded={() =>
-                            handleEnded(
-                              note.id
-                            )
-                          }
+                          onChange={(event) => {
+                            const audio = audioRefs.current[note.id];
+                            if (audio) {
+                              audio.currentTime = Number(
+                                event.target.value
+                              );
+                              setCurrentTime(audio.currentTime);
+                            }
+                          }}
                         />
+                        <div className="voice-track-time">
+                          <span>
+                            {formatDuration(isActive ? currentTime : 0)}
+                          </span>
+                          <span>{formatDuration(duration)}</span>
+                        </div>
                       </div>
+                    </div>
 
-                      <div className="voice-card-bottom">
+                    <audio
+                      ref={(element) => {
+                        if (element) {
+                          audioRefs.current[note.id] = element;
+                        } else {
+                          delete audioRefs.current[note.id];
+                        }
+                      }}
+                      src={note.audioUrl}
+                      preload="metadata"
+                      onLoadedMetadata={(event) => {
+                        if (playingNoteId === note.id) {
+                          setAudioDuration(
+                            event.currentTarget.duration ||
+                              Number(note.duration) ||
+                              0
+                          );
+                        }
+                      }}
+                      onDurationChange={(event) => {
+                        if (playingNoteId === note.id) {
+                          setAudioDuration(
+                            event.currentTarget.duration ||
+                              Number(note.duration) ||
+                              0
+                          );
+                        }
+                      }}
+                      onTimeUpdate={(event) => {
+                        if (playingIdRef.current === note.id) {
+                          setCurrentTime(
+                            event.currentTarget.currentTime || 0
+                          );
+                          setAudioDuration(
+                            event.currentTarget.duration ||
+                              Number(note.duration) ||
+                              0
+                          );
+                        }
+                      }}
+                      onPlay={() => {
+                        playingIdRef.current = note.id;
+                        setPlayingNoteId(note.id);
+                        setIsPlaying(true);
+                        setVoiceError("");
+                      }}
+                      onPause={() => {
+                        if (playingIdRef.current === note.id) {
+                          setIsPlaying(false);
+                        }
+                      }}
+                      onEnded={() => handleEnded(note.id)}
+                    />
 
-                        <span className="voice-card-type">
-                          <span>🎙</span>
-                          recorded voice
-                        </span>
-
-                        {mine && (
+                    <div className="voice-track-footer">
+                      <span className="voice-track-tag">
+                        🎙️ Saved voice
+                      </span>
+                      {mine && (
+                        <div className="voice-track-actions">
                           <button
                             type="button"
-                            className="voice-delete-button"
-                            onClick={() =>
-                              handleDelete(
-                                note
-                              )
-                            }
-                            disabled={
-                              deletingNoteId ===
-                              note.id
-                            }
-                            aria-label="Delete voice note"
+                            onClick={() => handleRename(note)}
+                            disabled={renamingNoteId === note.id}
                           >
-                            {deletingNoteId ===
-                            note.id
-                              ? "Deleting..."
-                              : "Delete"}
+                            {renamingNoteId === note.id
+                              ? "Saving…"
+                              : "✎ Rename"}
                           </button>
-                        )}
-                      </div>
-                    </GlassCard>
-                  </motion.article>
-                );
-              }
-            )}
+                          <button
+                            type="button"
+                            className="danger"
+                            onClick={() => handleDelete(note)}
+                            disabled={deletingNoteId === note.id}
+                          >
+                            {deletingNoteId === note.id
+                              ? "Deleting…"
+                              : "⌫ Delete"}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </motion.article>
+              );
+            })}
+          </div>
+        )}
+
+        {activeNote && (
+          <div className="voices-now-playing">
+            <span className="now-playing-bars">
+              <i />
+              <i />
+              <i />
+            </span>
+            <div>
+              <small>NOW PLAYING</small>
+              <strong>{activeNote.title || "Voice note"}</strong>
+            </div>
+            <span>
+              {formatDuration(currentTime)} /{" "}
+              {formatDuration(
+                audioDuration || activeNote.duration || 0
+              )}
+            </span>
           </div>
         )}
       </motion.section>

@@ -1,197 +1,648 @@
-.settings-page{padding-top:120px}.settings-sub{margin-top:10px;max-width:620px}.settings-grid{display:grid;grid-template-columns:1.2fr .8fr;gap:20px;margin-top:30px}.settings-card h2{font-size:27px;margin:7px 0 18px}.settings-card p{font-size:13px}.setting-row{display:flex;align-items:center;justify-content:space-between;gap:18px;padding:16px 0;border-top:1px solid var(--glass-border)}.setting-row strong{display:block;font-size:14px}.setting-row small{display:block;color:var(--text-muted);font-size:11px;line-height:1.5;margin-top:4px;max-width:470px}.toggle{width:48px;height:27px;border-radius:99px;padding:3px;background:rgba(255,255,255,.09);border:1px solid var(--glass-border);flex-shrink:0}.toggle span{display:block;width:19px;height:19px;border-radius:50%;background:rgba(255,255,255,.5);transition:.25s}.toggle.on{background:var(--samiha-accent)}.toggle.on span{transform:translateX(20px);background:#fff}.time-setting{display:flex;align-items:center;justify-content:space-between;gap:15px;padding:14px 0;border-top:1px solid var(--glass-border);font-size:13px}.time-setting input{width:125px}.settings-status{margin-top:10px!important;color:var(--rose-300)!important}.privacy-pills{display:flex;flex-wrap:wrap;gap:8px;margin-top:18px}.privacy-pills span{padding:8px 11px;border-radius:999px;background:rgba(255,255,255,.045);border:1px solid var(--glass-border);font-size:11px;color:var(--text-secondary)}.account-card{grid-column:1/-1}.signout-btn{margin-top:18px;padding:10px 17px;border-radius:999px;border:1px solid rgba(255,255,255,.12);background:rgba(255,255,255,.04);color:var(--text-primary)}
-@media(max-width:900px){.settings-page{padding-top:40px}.settings-grid{grid-template-columns:1fr}.account-card{grid-column:auto}}@media(max-width:520px){.setting-row{align-items:flex-start}.time-setting{align-items:flex-start;flex-direction:column}}
 
-/* ================================================================
-   SPACE INVITE
-   ================================================================ */
-.space-share-card {
-  grid-column: 1 / -1;
-}
+/* =========================================
+   OUR LITTLE WORLD — SETTINGS PAGE
+   Dark romantic • Glassmorphism • Responsive
+========================================= */
 
-.space-share-card > p:not(.eyebrow) {
-  max-width: 720px;
-}
+.settings-page {
+  --settings-bg: rgba(255, 255, 255, 0.035);
+  --settings-border: rgba(255, 255, 255, 0.09);
+  --settings-text: #f7edf1;
+  --settings-muted: #b9a8b1;
+  --settings-rose: #e99ab7;
+  --settings-rose-light: #f4c1d2;
+  --settings-green: #86d9b4;
 
-.invite-form {
-  max-width: 620px;
-  margin-top: 20px;
-}
-
-.invite-form label {
-  display: block;
-  margin-bottom: 8px;
-  font-size: 0.78rem;
-  color: var(--text-secondary);
-}
-
-.invite-form input {
   width: 100%;
+  max-width: 1240px;
+  margin: 0 auto;
+  padding: 32px 24px 56px;
+  color: var(--settings-text);
   box-sizing: border-box;
-  border: 1px solid rgba(255,255,255,0.09);
-  border-radius: 14px;
-  padding: 13px 15px;
-  background: rgba(255,255,255,0.035);
-  color: var(--text-primary);
-  outline: none;
+}
+
+.settings-page *,
+.settings-page *::before,
+.settings-page *::after {
+  box-sizing: border-box;
+}
+
+.settings-page button,
+.settings-page input {
   font: inherit;
-  transition: border-color .2s ease, background .2s ease;
 }
 
-.invite-form input:focus {
-  border-color: rgba(224, 126, 153, 0.55);
-  background: rgba(255,255,255,0.05);
+.settings-page button {
+  -webkit-tap-highlight-color: transparent;
 }
 
-.invite-submit {
-  max-width: 260px;
-  margin-top: 12px !important;
+.settings-page > div:first-child {
+  margin-bottom: 30px;
 }
 
-.invite-status {
-  margin: 12px 0 0;
-  color: var(--text-secondary);
-  font-size: 0.82rem;
-}
-
-.space-connected-box {
-  display: flex;
-  align-items: center;
-  gap: 13px;
-  max-width: 620px;
-  margin-top: 20px;
-  padding: 15px 17px;
-  border: 1px solid rgba(255,255,255,0.08);
-  border-radius: 15px;
-  background: rgba(255,255,255,0.035);
-}
-
-.space-connected-box strong,
-.space-connected-box small {
-  display: block;
-}
-
-.space-connected-box small {
-  margin-top: 3px;
-  color: var(--text-muted);
-  font-size: 0.78rem;
-}
-
-.space-connected-dot {
-  width: 9px;
-  height: 9px;
-  flex: 0 0 auto;
-  border-radius: 50%;
-  background: #d987a1;
-  box-shadow: 0 0 14px rgba(217, 135, 161, .65);
-}
-
-.invite-note {
-  display: flex;
-  gap: 9px;
-  align-items: flex-start;
-  max-width: 680px;
-  margin-top: 18px;
-  color: var(--text-muted);
-  font-size: 0.76rem;
-  line-height: 1.55;
-}
-
-.invite-note strong {
-  color: var(--text-secondary);
-}
-
-@media (max-width: 700px) {
-  .space-share-card {
-    grid-column: auto;
-  }
-
-  .invite-submit {
-    max-width: none;
-  }
-}
-
-
-/* ================================================================
-   INVITE LINK / WHATSAPP
-   ================================================================ */
-.invite-link-box {
-  margin-top: 18px;
-  padding: 15px;
-  border: 1px solid rgba(255,255,255,.09);
-  border-radius: 15px;
-  background: rgba(255,255,255,.025);
-}
-
-.invite-link-box > label {
-  display: block;
-  margin-bottom: 8px;
-  font-size: .72rem;
-  color: var(--text-muted);
+.settings-page .eyebrow {
+  margin: 0 0 10px;
+  color: var(--settings-rose);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.19em;
+  line-height: 1.5;
   text-transform: uppercase;
-  letter-spacing: .08em;
 }
 
-.invite-link-row {
-  display: flex;
-  gap: 8px;
+.settings-page .editorial-heading {
+  margin: 0;
+  font-size: clamp(2rem, 4vw, 3.3rem);
+  font-weight: 600;
+  letter-spacing: -0.045em;
+  line-height: 1.13;
+  overflow-wrap: anywhere;
 }
 
-.invite-link-row input {
+.settings-page .editorial-heading em {
+  color: var(--settings-rose-light);
+  font-family: Georgia, "Times New Roman", serif;
+  font-weight: 400;
+}
+
+.settings-page .settings-sub {
+  max-width: 560px;
+  margin: 13px 0 0;
+  color: var(--settings-muted);
+  font-size: 0.94rem;
+  line-height: 1.75;
+}
+
+/* Main responsive grid */
+
+.settings-page .settings-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: stretch;
+  gap: 22px;
+  width: 100%;
+}
+
+/* GlassCard may render its own wrapper */
+
+.settings-page .settings-card {
   min-width: 0;
-  flex: 1;
-  font-size: .76rem;
-  color: var(--text-secondary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  padding: 25px;
+  border: 1px solid var(--settings-border);
+  border-radius: 23px;
+  background:
+    radial-gradient(
+      circle at 100% 0%,
+      rgba(193, 91, 132, 0.09),
+      transparent 42%
+    ),
+    var(--settings-bg);
+  box-shadow: 0 14px 38px rgba(0, 0, 0, 0.14);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  overflow-wrap: anywhere;
 }
 
-.invite-copy-btn,
-.whatsapp-btn {
-  border: 1px solid rgba(255,255,255,.1);
+.settings-page .settings-card > .eyebrow {
+  margin-bottom: 9px;
+}
+
+.settings-page .settings-card h2 {
+  margin: 0 0 14px;
+  color: var(--settings-text);
+  font-size: clamp(1.2rem, 2vw, 1.55rem);
+  font-weight: 600;
+  letter-spacing: -0.025em;
+  line-height: 1.35;
+}
+
+.settings-page .settings-card > p:not(.eyebrow):not(.settings-status) {
+  color: var(--settings-muted);
+  font-size: 0.91rem;
+  line-height: 1.8;
+}
+
+.settings-page .space-share-card,
+.settings-page .account-card {
+  min-width: 0;
+}
+
+/* Invite form */
+
+.settings-page .invite-form {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  margin-top: 23px;
+  min-width: 0;
+}
+
+.settings-page .invite-form label,
+.settings-page .invite-link-box > label {
+  color: #e9d7df;
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+
+.settings-page .invite-form input,
+.settings-page .invite-link-row input,
+.settings-page .time-setting input {
+  width: 100%;
+  min-width: 0;
+  min-height: 46px;
+  padding: 12px 14px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 12px;
+  outline: none;
+  background: rgba(12, 9, 14, 0.42);
+  color: var(--settings-text);
+  transition:
+    border-color 180ms ease,
+    box-shadow 180ms ease,
+    background 180ms ease;
+}
+
+.settings-page .invite-form input::placeholder {
+  color: #847681;
+}
+
+.settings-page .invite-form input:focus,
+.settings-page .invite-link-row input:focus,
+.settings-page .time-setting input:focus {
+  border-color: rgba(233, 154, 183, 0.7);
+  box-shadow: 0 0 0 3px rgba(233, 154, 183, 0.1);
+}
+
+.settings-page .auth-submit,
+.settings-page .invite-copy-btn,
+.settings-page .whatsapp-btn,
+.settings-page .signout-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 11px 17px;
+  border: 1px solid transparent;
   border-radius: 12px;
   cursor: pointer;
-  transition: transform .2s ease, background .2s ease, border-color .2s ease;
+  font-size: 0.87rem;
+  font-weight: 600;
+  line-height: 1.4;
+  text-align: center;
+  text-decoration: none;
+  transition:
+    transform 180ms ease,
+    background 180ms ease,
+    border-color 180ms ease,
+    opacity 180ms ease;
 }
 
-.invite-copy-btn {
-  flex: 0 0 auto;
-  padding: 10px 14px;
-  color: var(--text-primary);
-  background: rgba(217,135,161,.14);
+.settings-page .invite-submit {
+  width: 100%;
+  background: linear-gradient(135deg, #e6a0ba, #c97899);
+  color: #25131c;
+  box-shadow: 0 6px 20px rgba(201, 120, 153, 0.14);
 }
 
-.invite-copy-btn:hover,
-.whatsapp-btn:hover {
-  transform: translateY(-1px);
-  border-color: rgba(224,126,153,.4);
+.settings-page .invite-copy-btn {
+  flex-shrink: 0;
+  background: rgba(233, 154, 183, 0.13);
+  border-color: rgba(233, 154, 183, 0.24);
+  color: #f4c1d2;
 }
 
-.whatsapp-btn {
+.settings-page .whatsapp-btn {
+  width: 100%;
   margin-top: 10px;
-  padding: 10px 14px;
-  color: var(--text-primary);
-  background: rgba(255,255,255,.055);
+  background: rgba(100, 190, 140, 0.09);
+  border-color: rgba(100, 190, 140, 0.23);
+  color: #b6edcf;
 }
 
-.invite-link-hint {
+.settings-page .signout-btn {
+  margin-top: 12px;
+  background: rgba(233, 154, 183, 0.09);
+  border-color: rgba(233, 154, 183, 0.22);
+  color: #f0b4ca;
+}
+
+.settings-page button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.settings-page .invite-status {
+  margin: 3px 0;
+  color: var(--settings-rose-light);
+  font-size: 0.83rem;
+  line-height: 1.65;
+}
+
+.settings-page .invite-link-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  margin-top: 8px;
+  padding: 15px;
+  border: 1px solid rgba(233, 154, 183, 0.17);
+  border-radius: 15px;
+  background: rgba(233, 154, 183, 0.045);
+}
+
+.settings-page .invite-link-row {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  min-width: 0;
+}
+
+.settings-page .invite-link-row input {
+  flex: 1;
+  width: 0;
+  min-width: 0;
+  font-size: 0.78rem;
+}
+
+.settings-page .invite-link-hint {
+  color: var(--settings-muted);
+  font-size: 0.76rem;
+  line-height: 1.7;
+}
+
+.settings-page .invite-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-top: 23px;
+  padding: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.065);
+  border-radius: 13px;
+  background: rgba(255, 255, 255, 0.025);
+  color: var(--settings-muted);
+  font-size: 0.79rem;
+  line-height: 1.8;
+}
+
+.settings-page .invite-note > span:first-child {
+  flex-shrink: 0;
+}
+
+.settings-page .invite-note strong {
+  color: #e9d7df;
+}
+
+/* Connected partner state */
+
+.settings-page .space-connected-box {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  margin-top: 22px;
+  padding: 15px;
+  border: 1px solid rgba(134, 217, 180, 0.2);
+  border-radius: 14px;
+  background: rgba(134, 217, 180, 0.055);
+}
+
+.settings-page .space-connected-dot {
+  flex-shrink: 0;
+  width: 9px;
+  height: 9px;
+  margin-top: 6px;
+  border-radius: 50%;
+  background: var(--settings-green);
+  box-shadow: 0 0 13px rgba(134, 217, 180, 0.45);
+}
+
+.settings-page .space-connected-box strong,
+.settings-page .space-connected-box small {
   display: block;
-  margin-top: 10px;
-  color: var(--text-muted);
-  font-size: .7rem;
+}
+
+.settings-page .space-connected-box strong {
+  margin-bottom: 4px;
+  color: #b8efd2;
+  font-size: 0.9rem;
+}
+
+.settings-page .space-connected-box small {
+  color: var(--settings-muted);
+  font-size: 0.8rem;
+  line-height: 1.7;
+}
+
+/* Settings rows */
+
+.settings-page .setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  min-width: 0;
+  padding: 17px 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.065);
+}
+
+.settings-page .setting-row > div:first-child {
+  flex: 1;
+  min-width: 0;
+}
+
+.settings-page .setting-row strong,
+.settings-page .setting-row small {
+  display: block;
+}
+
+.settings-page .setting-row strong {
+  margin-bottom: 5px;
+  color: #f2e7ed;
+  font-size: 0.88rem;
+  font-weight: 600;
   line-height: 1.5;
 }
 
-@media (max-width: 560px) {
-  .invite-link-row {
+.settings-page .setting-row small {
+  max-width: 340px;
+  color: var(--settings-muted);
+  font-size: 0.77rem;
+  line-height: 1.7;
+}
+
+/* Toggle switch */
+
+.settings-page .toggle {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  width: 49px;
+  height: 28px;
+  padding: 3px;
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  border-radius: 30px;
+  background: rgba(255, 255, 255, 0.09);
+  cursor: pointer;
+  transition:
+    background 200ms ease,
+    border-color 200ms ease,
+    opacity 200ms ease;
+}
+
+.settings-page .toggle span {
+  display: block;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #d6c6cf;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.2);
+  transform: translateX(0);
+  transition:
+    transform 200ms ease,
+    background 200ms ease;
+}
+
+.settings-page .toggle.on {
+  border-color: rgba(233, 154, 183, 0.55);
+  background: rgba(204, 117, 151, 0.45);
+}
+
+.settings-page .toggle.on span {
+  background: #ffe8f0;
+  transform: translateX(20px);
+}
+
+.settings-page .toggle:focus-visible,
+.settings-page button:focus-visible {
+  outline: 2px solid var(--settings-rose-light);
+  outline-offset: 4px;
+}
+
+/* Reminder time */
+
+.settings-page .time-setting {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 15px;
+  margin-top: 18px;
+  color: #e9d7df;
+  font-size: 0.84rem;
+  font-weight: 600;
+}
+
+.settings-page .time-setting input {
+  width: auto;
+  min-width: 125px;
+  min-height: 40px;
+  padding: 8px 11px;
+  color-scheme: dark;
+}
+
+/* Status feedback */
+
+.settings-page .settings-status {
+  margin: 16px 0 0;
+  padding: 11px 13px;
+  border: 1px solid rgba(233, 154, 183, 0.16);
+  border-radius: 11px;
+  background: rgba(233, 154, 183, 0.055);
+  color: var(--settings-rose-light);
+  font-size: 0.81rem;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+
+/* Privacy pills */
+
+.settings-page .privacy-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 20px;
+}
+
+.settings-page .privacy-pills span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 8px 11px;
+  border: 1px solid rgba(233, 154, 183, 0.15);
+  border-radius: 30px;
+  background: rgba(233, 154, 183, 0.055);
+  color: #e7c5d3;
+  font-size: 0.75rem;
+  line-height: 1.5;
+}
+
+/* Account card */
+
+.settings-page .account-card > p:not(.eyebrow) {
+  overflow-wrap: anywhere;
+}
+
+/* Hover */
+
+@media (hover: hover) {
+  .settings-page .invite-submit:hover,
+  .settings-page .invite-copy-btn:hover,
+  .settings-page .whatsapp-btn:hover,
+  .settings-page .signout-btn:hover {
+    transform: translateY(-1px);
+  }
+
+  .settings-page .invite-copy-btn:hover {
+    background: rgba(233, 154, 183, 0.2);
+  }
+
+  .settings-page .whatsapp-btn:hover {
+    background: rgba(100, 190, 140, 0.14);
+  }
+
+  .settings-page .signout-btn:hover {
+    background: rgba(233, 154, 183, 0.15);
+  }
+}
+
+/* Tablet */
+
+@media (max-width: 900px) {
+  .settings-page {
+    padding: 26px 18px 42px;
+  }
+
+  .settings-page .settings-grid {
+    gap: 16px;
+  }
+
+  .settings-page .settings-card {
+    padding: 21px;
+    border-radius: 19px;
+  }
+}
+
+/* Mobile */
+
+@media (max-width: 640px) {
+  .settings-page {
+    padding: 20px 14px 34px;
+  }
+
+  .settings-page > div:first-child {
+    margin-bottom: 23px;
+  }
+
+  .settings-page .editorial-heading {
+    font-size: clamp(1.9rem, 8vw, 2.6rem);
+  }
+
+  .settings-page .settings-sub {
+    font-size: 0.86rem;
+    line-height: 1.7;
+  }
+
+  .settings-page .settings-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+  }
+
+  .settings-page .settings-card {
+    padding: 19px 16px;
+    border-radius: 18px;
+  }
+
+  .settings-page .settings-card h2 {
+    font-size: 1.25rem;
+  }
+
+  .settings-page .setting-row {
+    gap: 12px;
+    padding: 15px 0;
+  }
+
+  .settings-page .setting-row strong {
+    font-size: 0.85rem;
+  }
+
+  .settings-page .setting-row small {
+    font-size: 0.75rem;
+  }
+
+  .settings-page .toggle {
+    width: 46px;
+    height: 27px;
+  }
+
+  .settings-page .toggle span {
+    width: 19px;
+    height: 19px;
+  }
+
+  .settings-page .toggle.on span {
+    transform: translateX(18px);
+  }
+
+  .settings-page .invite-link-row {
     flex-direction: column;
   }
 
-  .invite-copy-btn {
+  .settings-page .invite-link-row input {
+    width: 100%;
+    min-height: 43px;
+  }
+
+  .settings-page .invite-copy-btn {
     width: 100%;
   }
 
-  .whatsapp-btn {
+  .settings-page .time-setting {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 9px;
+  }
+
+  .settings-page .time-setting input {
     width: 100%;
+  }
+
+  .settings-page .privacy-pills {
+    gap: 7px;
+  }
+
+  .settings-page .privacy-pills span {
+    font-size: 0.72rem;
+  }
+}
+
+/* Small phones */
+
+@media (max-width: 360px) {
+  .settings-page {
+    padding-right: 10px;
+    padding-left: 10px;
+  }
+
+  .settings-page .settings-card {
+    padding: 16px 13px;
+  }
+
+  .settings-page .invite-note {
+    padding: 11px;
+    font-size: 0.75rem;
+  }
+}
+
+/* Reduced motion accessibility */
+
+@media (prefers-reduced-motion: reduce) {
+  .settings-page *,
+  .settings-page *::before,
+  .settings-page *::after {
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
   }
 }

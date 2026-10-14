@@ -121,6 +121,7 @@ export async function updateGoalProgress(spaceId, goalId, progress) {
 export async function deleteGoal(spaceId, goalId) {
   return deleteDoc(spDoc(spaceId, "goals", goalId));
 }
+
 /* ------------------------------ MEMORIES ----------------------------------
    Memory images upload to Cloudinary using an unsigned upload preset.
 
@@ -210,8 +211,6 @@ async function uploadToCloudinary(file) {
   };
 }
 
-
-
 /* ---------------------- SHARED NOTES / VOICE NOTES ---------------------- */
 
 async function getOtherSpaceMemberUid(spaceId, uid) {
@@ -222,17 +221,29 @@ async function getOtherSpaceMemberUid(spaceId, uid) {
   return memberUids.find((memberUid) => memberUid !== uid) || null;
 }
 
+/* Supports all notification types: note | voice_note | memory */
 async function createNoteNotification(spaceId, fromUid, fromName, noteId, type) {
   const targetUid = await getOtherSpaceMemberUid(spaceId, fromUid);
   if (!targetUid) return null;
 
+  const TITLES = {
+    voice_note: "New voice note",
+    note: "New note",
+    memory: "New memory",
+  };
+
+  const MESSAGES = {
+    voice_note: `${fromName || "Your partner"} sent a voice note.`,
+    note: `${fromName || "Your partner"} left you a new note.`,
+    memory: `${fromName || "Your partner"} added a new memory.`,
+  };
+
   return addDoc(sp(spaceId, "notifications"), {
     type,
-    title: type === "voice_note" ? "New voice note" : "New note",
+    title: TITLES[type] || "New notification",
     message:
-      type === "voice_note"
-        ? `${fromName || "Your partner"} sent a voice note.`
-        : `${fromName || "Your partner"} left you a new note.`,
+      MESSAGES[type] ||
+      `${fromName || "Your partner"} added something new.`,
     fromUid,
     fromName: fromName || "Someone",
     targetUid,
@@ -388,7 +399,6 @@ export function listenMemories(spaceId, cb) {
   );
 }
 
-
 /* ----------------------------- ADD MEMORY -------------------------------- */
 
 export async function addMemory(
@@ -446,9 +456,21 @@ export async function addMemory(
     createdAt: serverTimestamp()
   });
 
+  /* --- Notify the other member in this space --- */
+  try {
+    await createNoteNotification(
+      spaceId,
+      uid,
+      displayName,
+      memRef.id,
+      "memory"
+    );
+  } catch (error) {
+    console.error("[Notifications] memory notification failed", error);
+  }
+
   return memRef.id;
 }
-
 
 /* ---------------------------- DELETE MEMORY ----------------------------- */
 
@@ -488,7 +510,6 @@ export async function deleteMemory(spaceId, memory, uid) {
 
   return true;
 }
-
 
 /* ---------------------------- MEMORY REACTION --------------------------- */
 
@@ -623,6 +644,40 @@ export async function addNote(spaceId, uid, displayName, text) {
 }
 export async function deleteNote(spaceId, noteId) {
   return deleteDoc(spDoc(spaceId, "notes", noteId));
+}
+
+/* Rename a voice note (or any note) — only the author may rename.
+   UI already hides the button for other members, but this guard makes it
+   safe even if the call is made directly. */
+export async function renameVoiceNote(spaceId, noteId, uid, title) {
+  if (!spaceId || !noteId || !uid) {
+    throw new Error("Missing space, note, or user for rename.");
+  }
+
+  const cleanTitle = String(title || "").trim().slice(0, 80);
+  if (!cleanTitle) {
+    throw new Error("A voice note title cannot be empty.");
+  }
+
+  const noteRef = spDoc(spaceId, "notes", noteId);
+
+  // Ownership check — mirrors the same guard used for deleteMemory.
+  const snap = await getDoc(noteRef);
+  if (!snap.exists()) {
+    throw new Error("This voice note no longer exists.");
+  }
+
+  const data = snap.data() || {};
+  if (data.authorUid && data.authorUid !== uid) {
+    throw new Error("You can only rename notes you created.");
+  }
+
+  await updateDoc(noteRef, {
+    title: cleanTitle,
+    updatedAt: serverTimestamp(),
+  });
+
+  return true;
 }
 
 /* ------------------------------ DAY PROGRESS --------------------------------
@@ -786,7 +841,7 @@ export async function getDayRange(spaceId, startDateStr, endDateStr, uid) {
   const endParts = endDateStr.split('-');
   const start = new Date(startParts[0], startParts[1] - 1, startParts[2]);
   const end = new Date(endParts[0], endParts[1] - 1, endParts[2]);
-  
+
   const promises = [];
   for (let d = new Date(start); d <= end; d.setDate(d.getDate() + 1)) {
     const dStr = todayKey(d);
