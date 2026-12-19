@@ -406,9 +406,9 @@ export default function Home({ ctx }) {
 
   async function openNotification(notification) {
     try {
-      if (!notification.read) {
+      if (!notification.read && activeSpaceId) {
         await markNotificationRead(
-          spaceId,
+          activeSpaceId,
           notification.id
         );
       }
@@ -419,7 +419,13 @@ export default function Home({ ctx }) {
       );
     }
 
-    navigate("/diary");
+    if (notification.type === "voice_note") {
+      navigate("/voices");
+    } else if (notification.type === "memory") {
+      navigate("/memories");
+    } else {
+      navigate("/diary");
+    }
   }
 
   /* =========================================================
@@ -784,20 +790,22 @@ export default function Home({ ctx }) {
                   >
 
                     <span className="home-notification-icon">
-                      {notification.type ===
-                      "voice_note"
+                      {notification.type === "voice_note"
                         ? "◉"
-                        : "✦"}
+                        : notification.type === "memory"
+                          ? "♡"
+                          : "✦"}
                     </span>
 
                     <span className="home-notification-body">
 
                       <span className="home-notification-topline">
                         <span className="home-notification-type">
-                          {notification.type ===
-                          "voice_note"
+                          {notification.type === "voice_note"
                             ? "VOICE"
-                            : "NOTE"}
+                            : notification.type === "memory"
+                              ? "MEMORY"
+                              : "NOTE"}
                         </span>
 
                         {!notification.read && (
@@ -809,25 +817,28 @@ export default function Home({ ctx }) {
 
                       <strong className="home-notification-title">
                         {notification.title ||
-                          (notification.type ===
-                          "voice_note"
+                          (notification.type === "voice_note"
                             ? "A little voice from them"
-                            : "A little note for you")}
+                            : notification.type === "memory"
+                              ? "A new memory together"
+                              : "A little note for you")}
                       </strong>
 
                       <span className="home-notification-preview">
                         {notification.message ||
-                          (notification.type ===
-                          "voice_note"
+                          (notification.type === "voice_note"
                             ? "Someone left you a voice note."
-                            : "Someone left a little something for you.")}
+                            : notification.type === "memory"
+                              ? "Someone added a new memory."
+                              : "Someone left a little something for you.")}
                       </span>
 
                       <span className="home-notification-meta">
-                        {notification.type ===
-                        "voice_note"
+                        {notification.type === "voice_note"
                           ? "◉ Tap to listen"
-                          : "✎ Tap to read"}
+                          : notification.type === "memory"
+                            ? "♡ Tap to view"
+                            : "✎ Tap to read"}
                       </span>
 
                     </span>

@@ -29,7 +29,8 @@ messaging.onBackgroundMessage((payload) => {
       payload.data?.body ||
       payload.notification?.body ||
       "You have a new notification.",
-    icon: "/favicon.ico",
+    icon: "/assets/icons/icon-192.png",
+    badge: "/assets/icons/icon-192.png",
     data: {
       url: payload.data?.url || "/",
     },

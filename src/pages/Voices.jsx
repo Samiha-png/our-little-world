@@ -34,7 +34,8 @@ const shuffleArray = (items) => {
 };
 
 export default function Voices({ ctx }) {
-  const { user, spaceId, profile } = ctx;
+  const { user, space, profile } = ctx;
+  const activeSpaceId = space?.id || null;
 
   /* ----------------------------- state ---------------------------- */
   const [notes, setNotes] = useState([]);
@@ -71,9 +72,19 @@ export default function Voices({ ctx }) {
 
   /* --------------------------- data sync -------------------------- */
   useEffect(() => {
-    if (!spaceId) return undefined;
-    return listenNotes(spaceId, setNotes);
-  }, [spaceId]);
+    if (!activeSpaceId) {
+      setNotes([]);
+      return undefined;
+    }
+
+    return listenNotes(activeSpaceId, setNotes, (error) => {
+      setVoiceError(
+        error?.code === "permission-denied"
+          ? "Could not load voice notes due to Firestore permissions. Check your Space membership."
+          : error?.message || "Could not load voice notes right now."
+      );
+    });
+  }, [activeSpaceId]);
 
   const voiceNotes = useMemo(
     () => notes.filter((note) => note.type === "voice" && note.audioUrl),
@@ -299,7 +310,7 @@ export default function Voices({ ctx }) {
         setSavingVoice(true);
 
         try {
-          await addVoiceNote(spaceId, user.uid, myName, {
+          await addVoiceNote(activeSpaceId, user.uid, myName, {
             file,
             duration,
           });
@@ -341,7 +352,7 @@ export default function Voices({ ctx }) {
     event.target.value = "";
     if (!file) return;
 
-    const allowedExtensions = /\\.(mp3|m4a|aac|wav|ogg|oga|opus|webm|mp4|3gp|amr)$/i;
+    const allowedExtensions = /\.(mp3|m4a|aac|wav|ogg|oga|opus|webm|mp4|3gp|amr)$/i;
     const isAudio = file.type?.startsWith("audio/") || allowedExtensions.test(file.name);
 
     if (!isAudio) {
@@ -354,17 +365,17 @@ export default function Voices({ ctx }) {
       return;
     }
 
-    if (!spaceId || !user?.uid) {
+    if (!activeSpaceId || !user?.uid) {
       setVoiceError("Your shared space is not ready. Please refresh and try again.");
       return;
     }
 
-    const title = file.name.replace(/\\.[^/.]+$/, "").trim().slice(0, 80) || "Voice note";
+    const title = file.name.replace(/\.[^/.]+$/, "").trim().slice(0, 80) || "Voice note";
     setVoiceError("");
     setSavingVoice(true);
 
     try {
-      await addVoiceNote(spaceId, user.uid, myName, {
+      await addVoiceNote(activeSpaceId, user.uid, myName, {
         file,
         duration: 0,
         title,
@@ -411,7 +422,7 @@ export default function Voices({ ctx }) {
     }
 
     try {
-      await deleteNote(spaceId, note.id);
+      await deleteNote(activeSpaceId, note.id);
       setQueueIds((current) => current.filter((id) => id !== note.id));
     } catch (error) {
       console.error("[Voices] delete failed", error);
@@ -441,7 +452,7 @@ export default function Voices({ ctx }) {
     setRenamingNoteId(note.id);
 
     try {
-      await renameVoiceNote(spaceId, note.id, user.uid, title);
+      await renameVoiceNote(activeSpaceId, note.id, user.uid, title);
     } catch (error) {
       console.error("[Voices] rename failed", error);
       setVoiceError(

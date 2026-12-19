@@ -22,6 +22,8 @@ import {
   deleteDoc,
   serverTimestamp,
   arrayUnion,
+  arrayRemove,
+  deleteField,
 } from "firebase/firestore";
 
 /* =========================================================================
@@ -38,6 +40,87 @@ function safeDisplayName(displayName, email) {
     (email || "").split("@")[0] ||
     "You"
   );
+}
+
+/** Accepts either a full /join?invite=ID URL or a raw invite document ID. */
+export function parseInviteId(rawInput) {
+  const trimmed = String(rawInput || "").trim();
+  if (!trimmed) return "";
+
+  try {
+    if (trimmed.includes("invite=")) {
+      const url = new URL(
+        trimmed.startsWith("http") ? trimmed : `https://local.app/${trimmed.replace(/^\/+/, "")}`
+      );
+      return (url.searchParams.get("invite") || "").trim();
+    }
+  } catch {
+    // Fall back to regex extraction below.
+  }
+
+  const match = trimmed.match(/[?&]invite=([^&#]+)/);
+  if (match && match[1]) {
+    try {
+      return decodeURIComponent(match[1]).trim();
+    } catch {
+      return match[1].trim();
+    }
+  }
+
+  return trimmed.replace(/[^a-zA-Z0-9_-]/g, "");
+}
+
+/* =========================================================================
+   OWNER-ONLY: REMOVE PARTNER SEAT (FOR RE-INVITING A NEW ACCOUNT)
+   Does NOT delete the Space or any shared memories, albums, or voice notes.
+   ========================================================================= */
+
+export async function removePartnerFromSpace(spaceId, ownerUid, partnerUid) {
+  if (!spaceId || !ownerUid || !partnerUid) {
+    throw new Error("Missing Space or member information.");
+  }
+
+  if (ownerUid === partnerUid) {
+    throw new Error("The Space owner cannot remove themselves.");
+  }
+
+  const spaceRef = doc(db, "spaces", spaceId);
+  const publicRef = doc(db, "publicSpaces", spaceId);
+
+  await runTransaction(db, async (tx) => {
+    const [spaceSnap, publicSnap] = await Promise.all([
+      tx.get(spaceRef),
+      tx.get(publicRef),
+    ]);
+
+    if (!spaceSnap.exists()) {
+      throw new Error("This Space could not be found.");
+    }
+
+    const spaceData = spaceSnap.data();
+    if (spaceData.createdBy !== ownerUid) {
+      throw new Error("Only the Space owner can free a member seat.");
+    }
+
+    const existingUids = Array.isArray(spaceData.memberUids)
+      ? spaceData.memberUids
+      : [];
+    const remainingCount = existingUids.filter((id) => id !== partnerUid).length;
+
+    tx.update(spaceRef, {
+      memberUids: arrayRemove(partnerUid),
+      [`members.${partnerUid}`]: deleteField(),
+    });
+
+    if (publicSnap.exists()) {
+      tx.update(publicRef, {
+        memberCount: Math.max(1, Math.min(2, remainingCount)),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  });
+
+  return true;
 }
 
 /* =========================================================================

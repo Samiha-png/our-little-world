@@ -1,10 +1,17 @@
 
 import { useEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
 import GlassCard from "../components/GlassCard";
 import { setUserSettings, signOutUser } from "../services/auth";
 import {
   sendInvite,
+  listenToMyInvites,
+  listenToMySentInvites,
+  acceptInvite,
+  cancelInvite,
+  parseInviteId,
+  removePartnerFromSpace,
   leaveSpace,
   rejoinSavedSpace,
   listenDiscoverableSpaces,
@@ -23,6 +30,7 @@ const DEFAULTS = {
 
 export default function Settings({ ctx }) {
   const { user, profile, space, partner, spaceError } = ctx;
+  const navigate = useNavigate();
 
   const [settings, setSettings] = useState({
     ...DEFAULTS,
@@ -35,6 +43,14 @@ export default function Settings({ ctx }) {
   const [inviteBusy, setInviteBusy] = useState(false);
   const [inviteLink, setInviteLink] = useState("");
   const [copyStatus, setCopyStatus] = useState("");
+  const [receivedInvites, setReceivedInvites] = useState([]);
+  const [sentInvites, setSentInvites] = useState([]);
+  const [acceptingInviteId, setAcceptingInviteId] = useState("");
+  const [cancelBusyId, setCancelBusyId] = useState("");
+  const [manualInviteInput, setManualInviteInput] = useState("");
+  const [manualInviteError, setManualInviteError] = useState("");
+  const [showRemovePartnerConfirm, setShowRemovePartnerConfirm] = useState(false);
+  const [removingPartner, setRemovingPartner] = useState(false);
   const [notificationBusy, setNotificationBusy] = useState(false);
 
   const [spaceBusy, setSpaceBusy] = useState(false);
@@ -67,6 +83,26 @@ export default function Settings({ ctx }) {
   useEffect(() => {
     setShowRejoin(!space && Boolean(profile?.savedSpaceId));
   }, [space, profile?.savedSpaceId]);
+
+  // Listen to pending invites sent TO this account.
+  useEffect(() => {
+    if (!user?.email) {
+      setReceivedInvites([]);
+      return undefined;
+    }
+
+    return listenToMyInvites(user.email, setReceivedInvites);
+  }, [user?.email]);
+
+  // Listen to pending invites sent FROM this Space by me.
+  useEffect(() => {
+    if (!space?.id || !user?.uid) {
+      setSentInvites([]);
+      return undefined;
+    }
+
+    return listenToMySentInvites(space.id, user.uid, setSentInvites);
+  }, [space?.id, user?.uid]);
 
   // Listen to publicly discoverable Spaces.
   useEffect(() => {
@@ -225,16 +261,91 @@ export default function Settings({ ctx }) {
     }
   }
 
-  async function copyInviteLink() {
-    if (!inviteLink) return;
+  async function copyText(value, successMsg = "Copied!") {
+    if (!value) return;
 
     try {
-      await navigator.clipboard.writeText(inviteLink);
-      setCopyStatus("Copied!");
+      await navigator.clipboard.writeText(value);
+      setCopyStatus(successMsg);
       window.setTimeout(() => setCopyStatus(""), 1600);
     } catch (error) {
       console.error("Copy failed:", error);
       setCopyStatus("Copy failed — select the link manually.");
+    }
+  }
+
+  async function copyInviteLink() {
+    await copyText(inviteLink, "Copied!");
+  }
+
+  async function handleAcceptReceivedInvite(invite) {
+    if (!invite?.id || !user?.uid || acceptingInviteId) return;
+
+    setAcceptingInviteId(invite.id);
+    setSpaceStatus(`Switching to "${invite.spaceName || "Space"}"…`);
+
+    try {
+      await acceptInvite(
+        invite.id,
+        user.uid,
+        user.email,
+        profile?.displayName ||
+          user.displayName ||
+          user.email?.split("@")[0] ||
+          "You"
+      );
+      setSpaceStatus(`Joined "${invite.spaceName || "Space"}" ♥`);
+    } catch (error) {
+      console.error("Accept received invite failed:", error);
+      setSpaceStatus(error?.message || "Couldn't accept this invite.");
+    } finally {
+      setAcceptingInviteId("");
+    }
+  }
+
+  function handleOpenInviteLink(event) {
+    event.preventDefault();
+    const code = parseInviteId(manualInviteInput);
+    if (!code) {
+      setManualInviteError("Paste a valid invite link or invite code first.");
+      return;
+    }
+
+    setManualInviteError("");
+    navigate(`/join?invite=${encodeURIComponent(code)}`);
+  }
+
+  async function handleCancelSentInvite(inviteId) {
+    if (!inviteId || cancelBusyId) return;
+    setCancelBusyId(inviteId);
+    setInviteStatus("");
+
+    try {
+      await cancelInvite(inviteId);
+      setInviteStatus("Invite cancelled.");
+    } catch (error) {
+      console.error("Cancel invite failed:", error);
+      setInviteStatus(error?.message || "Could not cancel invite.");
+    } finally {
+      setCancelBusyId("");
+    }
+  }
+
+  async function handleRemovePartnerSeat() {
+    if (!space?.id || !user?.uid || !partner?.uid || removingPartner) return;
+
+    setRemovingPartner(true);
+    setInviteStatus("");
+
+    try {
+      await removePartnerFromSpace(space.id, user.uid, partner.uid);
+      setShowRemovePartnerConfirm(false);
+      setInviteStatus("Partner seat freed ♥ You can now send a new invite or enable discovery.");
+    } catch (error) {
+      console.error("Remove partner seat failed:", error);
+      setInviteStatus(error?.message || "Could not free the member seat.");
+    } finally {
+      setRemovingPartner(false);
     }
   }
 
@@ -503,6 +614,26 @@ export default function Settings({ ctx }) {
                       : "Not connected yet"}
                   </strong>
                 </div>
+
+                <div>
+                  <span>MEMBERS</span>
+                  <strong>
+                    {Array.isArray(space.memberUids)
+                      ? space.memberUids.length
+                      : 1}
+                    /2 connected
+                  </strong>
+                </div>
+
+                <div>
+                  <span>SPACE ID</span>
+                  <strong
+                    title={space.id}
+                    style={{ fontFamily: "monospace", fontSize: "10px", userSelect: "all" }}
+                  >
+                    {space.id}
+                  </strong>
+                </div>
               </div>
 
               {/* DISCOVERY VISIBILITY STATUS & OWNER CONTROL */}
@@ -587,80 +718,192 @@ export default function Settings({ ctx }) {
                 </p>
               )}
 
-              {partner ? (
-                <div className="partner-connected-note">
-                  <span>♥</span>
-                  <p>
-                    Your shared world is connected. Memories, tasks and
-                    other shared features stay together.
-                  </p>
+              {/* RECEIVED INVITES (SWITCH INTO ANOTHER SPACE) */}
+              {receivedInvites.filter((inv) => inv.spaceId !== space.id).length > 0 && (
+                <div className="received-invites-box">
+                  <label>INVITATIONS FOR YOUR ACCOUNT</label>
+                  {receivedInvites
+                    .filter((inv) => inv.spaceId !== space.id)
+                    .map((inv) => (
+                      <div className="received-invite-row" key={inv.id}>
+                        <div>
+                          <strong>{inv.spaceName || "Shared Space"}</strong>
+                          <small>
+                            Invited by {inv.invitedByName || "your partner"}
+                          </small>
+                        </div>
+                        <button
+                          type="button"
+                          className="discover-join-btn"
+                          onClick={() => handleAcceptReceivedInvite(inv)}
+                          disabled={acceptingInviteId === inv.id}
+                        >
+                          {acceptingInviteId === inv.id ? "Joining…" : "Accept & Switch"}
+                        </button>
+                      </div>
+                    ))}
                 </div>
-              ) : (
-                <form onSubmit={handleInvite} className="invite-form">
-                  <label htmlFor="invite-email">Invite your person</label>
+              )}
 
-                  <input
-                    id="invite-email"
-                    type="email"
-                    value={inviteEmail}
-                    onChange={(event) => {
-                      setInviteEmail(event.target.value);
-                      setInviteStatus("");
-                    }}
-                    placeholder="their@email.com"
-                    autoComplete="email"
-                    disabled={inviteBusy}
-                    required
-                  />
+              {/* INVITE / RE-INVITE PARTNER SECTION */}
+              <div className="invite-section-box">
+                {partner ? (
+                  <>
+                    <div className="partner-connected-note">
+                      <span>♥</span>
+                      <p>
+                        Your shared world is connected (2/2 members). Memories,
+                        tasks and other shared features stay together.
+                      </p>
+                    </div>
 
-                  <button
-                    type="submit"
-                    className="auth-submit invite-submit"
-                    disabled={inviteBusy}
-                  >
-                    {inviteBusy ? "Creating invite…" : "Send Invite ♥"}
-                  </button>
+                    {space.createdBy === user.uid && (
+                      <div className="reinvite-owner-box">
+                        <small>
+                          Partner lost access to their old account? Free the
+                          seat to invite a new email into{" "}
+                          <strong>{space.name || "this Space"}</strong> (all
+                          shared data stays safe).
+                        </small>
+                        <button
+                          type="button"
+                          className="reinvite-seat-btn"
+                          onClick={() => setShowRemovePartnerConfirm(true)}
+                          disabled={removingPartner}
+                        >
+                          Free seat & invite a different account
+                        </button>
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <form onSubmit={handleInvite} className="invite-form">
+                    <label htmlFor="invite-email">Invite your person</label>
 
-                  {inviteStatus && (
-                    <p className="invite-status" role="status">
-                      {inviteStatus}
-                    </p>
-                  )}
+                    <input
+                      id="invite-email"
+                      type="email"
+                      value={inviteEmail}
+                      onChange={(event) => {
+                        setInviteEmail(event.target.value);
+                        setInviteStatus("");
+                      }}
+                      placeholder="their@email.com"
+                      autoComplete="email"
+                      disabled={inviteBusy}
+                      required
+                    />
 
-                  {inviteLink && (
-                    <div className="invite-link-box">
-                      <label htmlFor="invite-link">
-                        PRIVATE INVITE LINK
-                      </label>
+                    <button
+                      type="submit"
+                      className="auth-submit invite-submit"
+                      disabled={inviteBusy}
+                    >
+                      {inviteBusy ? "Creating invite…" : "Send Invite ♥"}
+                    </button>
 
-                      <div className="invite-link-row">
-                        <input
-                          id="invite-link"
-                          value={inviteLink}
-                          readOnly
-                          onFocus={(event) => event.target.select()}
-                        />
+                    {inviteLink && (
+                      <div className="invite-link-box">
+                        <label htmlFor="invite-link">
+                          PRIVATE INVITE LINK
+                        </label>
+
+                        <div className="invite-link-row">
+                          <input
+                            id="invite-link"
+                            value={inviteLink}
+                            readOnly
+                            onFocus={(event) => event.target.select()}
+                          />
+
+                          <button
+                            type="button"
+                            className="invite-copy-btn"
+                            onClick={copyInviteLink}
+                          >
+                            {copyStatus || "Copy"}
+                          </button>
+                        </div>
 
                         <button
                           type="button"
-                          className="invite-copy-btn"
-                          onClick={copyInviteLink}
+                          className="whatsapp-btn"
+                          onClick={shareOnWhatsApp}
                         >
-                          {copyStatus || "Copy"}
+                          Share on WhatsApp ↗
                         </button>
                       </div>
+                    )}
+                  </form>
+                )}
 
-                      <button
-                        type="button"
-                        className="whatsapp-btn"
-                        onClick={shareOnWhatsApp}
-                      >
-                        Share on WhatsApp ↗
-                      </button>
-                    </div>
-                  )}
-                </form>
-              )}
+                {inviteStatus && (
+                  <p className="invite-status" role="status">
+                    {inviteStatus}
+                  </p>
+                )}
+
+                {sentInvites.length > 0 && (
+                  <div className="sent-invites-box">
+                    <label>PENDING INVITES YOU SENT</label>
+                    {sentInvites.map((inv) => {
+                      const link = `${window.location.origin}/join?invite=${encodeURIComponent(inv.id)}`;
+                      return (
+                        <div className="sent-invite-row" key={inv.id}>
+                          <div>
+                            <strong>{inv.invitedEmail}</strong>
+                            <small>Pending · Code: {inv.id}</small>
+                          </div>
+                          <div className="sent-invite-actions">
+                            <button
+                              type="button"
+                              className="invite-copy-btn"
+                              onClick={() => copyText(link, "Link copied!")}
+                            >
+                              Copy link
+                            </button>
+                            <button
+                              type="button"
+                              className="invite-cancel-mini"
+                              onClick={() => handleCancelSentInvite(inv.id)}
+                              disabled={cancelBusyId === inv.id}
+                            >
+                              {cancelBusyId === inv.id ? "…" : "Cancel"}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* MANUAL INVITE LINK / CODE BACKUP */}
+              <form onSubmit={handleOpenInviteLink} className="manual-invite-form">
+                <label htmlFor="manual-invite-code">
+                  Have an invite link or code for another Space?
+                </label>
+                <div className="invite-link-row">
+                  <input
+                    id="manual-invite-code"
+                    type="text"
+                    value={manualInviteInput}
+                    onChange={(event) => {
+                      setManualInviteInput(event.target.value);
+                      setManualInviteError("");
+                    }}
+                    placeholder="Paste invite link or code…"
+                  />
+                  <button type="submit" className="invite-copy-btn">
+                    Open
+                  </button>
+                </div>
+                {manualInviteError && (
+                  <p className="invite-status" role="alert">
+                    {manualInviteError}
+                  </p>
+                )}
+              </form>
 
               <button
                 type="button"
@@ -1118,6 +1361,62 @@ export default function Settings({ ctx }) {
                 disabled={spaceBusy}
               >
                 Stay connected
+              </button>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* FREE PARTNER SEAT CONFIRMATION */}
+      <AnimatePresence>
+        {showRemovePartnerConfirm && partner && (
+          <motion.div
+            className="space-confirm-overlay"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => {
+              if (!removingPartner) {
+                setShowRemovePartnerConfirm(false);
+              }
+            }}
+          >
+            <motion.div
+              className="space-confirm-modal"
+              initial={{ opacity: 0, y: 18, scale: 0.97 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 12, scale: 0.97 }}
+              onClick={(event) => event.stopPropagation()}
+            >
+              <span className="confirm-heart">♡</span>
+
+              <p className="eyebrow">FREE MEMBER SEAT</p>
+
+              <h2>Remove {partner.displayName || partner.email}?</h2>
+
+              <p>
+                This frees the second seat in{" "}
+                <strong>{space?.name || "this Space"}</strong> so you can
+                invite a new account. All memories, voice notes, albums and
+                shared data will remain safe and untouched.
+              </p>
+
+              <button
+                type="button"
+                className="confirm-leave-btn"
+                onClick={handleRemovePartnerSeat}
+                disabled={removingPartner}
+              >
+                {removingPartner ? "Freeing seat…" : "Yes, free seat"}
+              </button>
+
+              <button
+                type="button"
+                className="confirm-cancel-btn"
+                onClick={() => setShowRemovePartnerConfirm(false)}
+                disabled={removingPartner}
+              >
+                Cancel
               </button>
             </motion.div>
           </motion.div>

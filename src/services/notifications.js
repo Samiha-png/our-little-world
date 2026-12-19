@@ -13,6 +13,43 @@ import {
 } from "firebase/firestore";
 
 const SERVICE_WORKER_PATH = "/firebase-messaging-sw.js";
+const SERVICE_WORKER_SCOPE = "/firebase-cloud-messaging-push-scope";
+
+function waitForServiceWorkerActive(registration, timeoutMs = 8000) {
+  if (registration.active) {
+    return Promise.resolve(registration.active);
+  }
+
+  const worker = registration.installing || registration.waiting;
+  if (!worker) {
+    return Promise.reject(
+      new Error("Service worker failed to start. Reload the page and try again.")
+    );
+  }
+
+  return new Promise((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      worker.removeEventListener("statechange", onStateChange);
+      reject(
+        new Error("Service worker activation timed out. Reload and try again.")
+      );
+    }, timeoutMs);
+
+    function onStateChange() {
+      if (worker.state === "activated" || registration.active) {
+        window.clearTimeout(timer);
+        worker.removeEventListener("statechange", onStateChange);
+        resolve(registration.active || worker);
+      } else if (worker.state === "redundant") {
+        window.clearTimeout(timer);
+        worker.removeEventListener("statechange", onStateChange);
+        reject(new Error("Service worker installation failed."));
+      }
+    }
+
+    worker.addEventListener("statechange", onStateChange);
+  });
+}
 
 export async function enablePushNotifications() {
   if (!auth.currentUser) {
@@ -49,20 +86,13 @@ export async function enablePushNotifications() {
     throw new Error("Notification permission was not granted.");
   }
 
-  // Register the service worker from the public folder.
+  // Register FCM on a dedicated scope so it never conflicts with VitePWA's /sw.js at "/".
   const registration = await navigator.serviceWorker.register(
     SERVICE_WORKER_PATH,
-    { scope: "/" }
+    { scope: SERVICE_WORKER_SCOPE }
   );
 
-  // Wait until a service worker is active for this page.
-  await navigator.serviceWorker.ready;
-
-  if (!registration.active) {
-    throw new Error(
-      "Service worker is not active yet. Reload the page and try again."
-    );
-  }
+  await waitForServiceWorkerActive(registration);
 
   const messaging = getMessaging(app);
 

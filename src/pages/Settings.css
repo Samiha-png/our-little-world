@@ -1102,3 +1102,116 @@ button:focus-visible {
   .discover-space-item { flex-wrap: wrap; }
   .discover-join-btn { margin-left: 49px; }
 }
+
+
+/* INVITE RECOVERY & SWITCHING */
+.received-invites-box,
+.sent-invites-box,
+.manual-invite-form,
+.reinvite-owner-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 16px;
+  padding: 13px;
+  border: 1px solid var(--rose-border);
+  border-radius: 13px;
+  background: rgba(225, 139, 162, 0.045);
+}
+
+.received-invites-box > label,
+.sent-invites-box > label,
+.manual-invite-form > label {
+  color: #e4b8c4;
+  font-size: 9px;
+  letter-spacing: 1.2px;
+  font-weight: 800;
+  text-transform: uppercase;
+}
+
+.received-invite-row,
+.sent-invite-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.received-invite-row > div,
+.sent-invite-row > div:first-child {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.received-invite-row strong,
+.sent-invite-row strong {
+  color: #f6e7ec;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.received-invite-row small,
+.sent-invite-row small,
+.reinvite-owner-box small {
+  color: var(--muted);
+  font-size: 9px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.sent-invite-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.invite-cancel-mini {
+  padding: 8px 11px;
+  color: #e8a5b4;
+  background: rgba(215, 123, 145, 0.08);
+  border: 1px solid rgba(215, 123, 145, 0.25);
+  border-radius: 9px;
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.invite-cancel-mini:hover:not(:disabled) {
+  background: rgba(215, 123, 145, 0.18);
+}
+
+.reinvite-seat-btn {
+  align-self: flex-start;
+  padding: 9px 13px;
+  color: #f8dce4;
+  background: rgba(215, 123, 145, 0.12);
+  border: 1px solid var(--rose-border);
+  border-radius: 10px;
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: .2s ease;
+}
+
+.reinvite-seat-btn:hover:not(:disabled) {
+  background: rgba(215, 123, 145, 0.24);
+  border-color: var(--rose);
+}
+
+.manual-invite-form input {
+  width: 100%;
+  min-width: 0;
+  padding: 11px 13px;
+  color: #faedf1;
+  background: rgba(8, 6, 9, 0.35);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 11px;
+  outline: none;
+  font-size: 11px;
+}
+
+.manual-invite-form input:focus {
+  border-color: rgba(225, 139, 162, 0.65);
+}

@@ -823,17 +823,30 @@ export function listenMemories(spaceId, cb, onError = null) {
   }
 
   return listenSafely(
-    query(
-      sp(spaceId, "memories"),
-      orderBy("createdAt", "desc")
-    ),
+    sp(spaceId, "memories"),
     (snap) => {
-      cb(
-        snap.docs.map((d) => ({
+      const memories = snap.docs
+        .map((d) => ({
           id: d.id,
+          _pending: d.metadata?.hasPendingWrites === true,
           ...d.data(),
         }))
-      );
+        .sort((a, b) => {
+          const aTime =
+            a.createdAt?.toMillis?.() ??
+            (a.createdAt?.seconds || 0) * 1000 ??
+            0;
+          const bTime =
+            b.createdAt?.toMillis?.() ??
+            (b.createdAt?.seconds || 0) * 1000 ??
+            0;
+          const aScore = aTime || (a._pending ? Number.MAX_SAFE_INTEGER : Date.parse(`${a.date || ""}T00:00:00`) || 0);
+          const bScore = bTime || (b._pending ? Number.MAX_SAFE_INTEGER : Date.parse(`${b.date || ""}T00:00:00`) || 0);
+          return bScore - aScore;
+        })
+        .map(({ _pending, ...rest }) => rest);
+
+      cb(memories);
     },
     "memories",
     onError
@@ -1184,18 +1197,40 @@ export async function reactToDailyConnection(
    TEXT NOTES
    ========================================================================= */
 
-export function listenNotes(spaceId, cb) {
+export function listenNotes(spaceId, cb, onError = null) {
+  if (!spaceId) {
+    cb([]);
+    return () => {};
+  }
+
   return listenSafely(
-    query(sp(spaceId, "notes"), orderBy("createdAt", "desc")),
+    sp(spaceId, "notes"),
     (snap) => {
-      cb(
-        snap.docs.map((d) => ({
+      const notes = snap.docs
+        .map((d) => ({
           id: d.id,
+          _pending: d.metadata?.hasPendingWrites === true,
           ...d.data(),
         }))
-      );
+        .sort((a, b) => {
+          const aTime =
+            a.createdAt?.toMillis?.() ??
+            (a.createdAt?.seconds || 0) * 1000 ??
+            0;
+          const bTime =
+            b.createdAt?.toMillis?.() ??
+            (b.createdAt?.seconds || 0) * 1000 ??
+            0;
+          const aScore = aTime || (a._pending ? Number.MAX_SAFE_INTEGER : 0);
+          const bScore = bTime || (b._pending ? Number.MAX_SAFE_INTEGER : 0);
+          return bScore - aScore;
+        })
+        .map(({ _pending, ...rest }) => rest);
+
+      cb(notes);
     },
-    "notes"
+    "notes",
+    onError
   );
 }
 

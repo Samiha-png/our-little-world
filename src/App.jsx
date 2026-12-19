@@ -129,6 +129,7 @@ export default function App() {
           {
             body:
               "A tiny reminder to check in with each other.",
+            icon: "/assets/icons/icon-192.png",
           }
         );
 
@@ -171,7 +172,7 @@ React.useEffect(() => {
         message.title || "Our Little World ♥",
         {
           body: message.body || "You have a new notification.",
-          icon: "/favicon.ico",
+          icon: "/assets/icons/icon-192.png",
         }
       );
 
