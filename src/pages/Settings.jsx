@@ -1,5 +1,4 @@
-
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
 import GlassCard from "../components/GlassCard";
@@ -53,6 +52,9 @@ export default function Settings({ ctx }) {
   const [removingPartner, setRemovingPartner] = useState(false);
   const [notificationBusy, setNotificationBusy] = useState(false);
 
+  // Local flag: free seat ke baad partner stale ho tab bhi invite form turant dikhe
+  const [localPartnerRemoved, setLocalPartnerRemoved] = useState(false);
+
   const [spaceBusy, setSpaceBusy] = useState(false);
   const [spaceStatus, setSpaceStatus] = useState("");
   const [showLeaveConfirm, setShowLeaveConfirm] = useState(false);
@@ -79,32 +81,38 @@ export default function Settings({ ctx }) {
     });
   }, [profile]);
 
-  // Show saved Space reconnect option.
   useEffect(() => {
     setShowRejoin(!space && Boolean(profile?.savedSpaceId));
   }, [space, profile?.savedSpaceId]);
 
-  // Listen to pending invites sent TO this account.
+  useEffect(() => {
+    if (partner) {
+      setLocalPartnerRemoved(false);
+    }
+  }, [partner]);
+
+  useEffect(() => {
+    setLocalPartnerRemoved(false);
+    setInviteLink("");
+    setInviteStatus("");
+  }, [space?.id]);
+
   useEffect(() => {
     if (!user?.email) {
       setReceivedInvites([]);
       return undefined;
     }
-
     return listenToMyInvites(user.email, setReceivedInvites);
   }, [user?.email]);
 
-  // Listen to pending invites sent FROM this Space by me.
   useEffect(() => {
     if (!space?.id || !user?.uid) {
       setSentInvites([]);
       return undefined;
     }
-
     return listenToMySentInvites(space.id, user.uid, setSentInvites);
   }, [space?.id, user?.uid]);
 
-  // Listen to publicly discoverable Spaces.
   useEffect(() => {
     if (!user?.uid) {
       setDiscoverableSpaces([]);
@@ -134,7 +142,6 @@ export default function Settings({ ctx }) {
     );
   }, [user?.uid, discoverRetryKey]);
 
-  // Check whether our current Space is listed publicly.
   const currentListing = space?.id
     ? discoverableSpaces.find((item) => item.id === space.id) || null
     : null;
@@ -146,12 +153,10 @@ export default function Settings({ ctx }) {
     }
   }, [currentListing, descriptionTouched]);
 
-  // Reset draft description when switching Spaces.
   useEffect(() => {
     setDescriptionTouched(false);
   }, [space?.id]);
 
-  // Search Spaces by name or optional description.
   const searchQuery = spaceSearch.trim().toLowerCase();
   const filteredDiscoverableSpaces = discoverableSpaces.filter((item) => {
     if (!searchQuery) return true;
@@ -164,6 +169,19 @@ export default function Settings({ ctx }) {
     return nameMatch || descMatch;
   });
 
+  // Partner ko absent treat karo agar seat abhi-abhi free ki hai
+  const effectivePartner = localPartnerRemoved ? null : partner;
+
+  // Sabse recent pending invite (quick link ke liye)
+  const activeSentInvite = useMemo(() => {
+    if (!sentInvites.length) return null;
+    return [...sentInvites].sort((a, b) => {
+      const at = a.createdAt?.toMillis?.() ?? 0;
+      const bt = b.createdAt?.toMillis?.() ?? 0;
+      return bt - at;
+    })[0];
+  }, [sentInvites]);
+
   async function update(patch) {
     const previous = settings;
     const next = { ...settings, ...patch };
@@ -174,7 +192,6 @@ export default function Settings({ ctx }) {
     try {
       await setUserSettings(user.uid, next);
       setStatus("Saved ♥");
-
       window.setTimeout(() => setStatus(""), 1800);
       return true;
     } catch (error) {
@@ -187,14 +204,12 @@ export default function Settings({ ctx }) {
 
   async function enableNotifications() {
     if (notificationBusy) return;
-
     setNotificationBusy(true);
     setStatus("Enabling browser notifications…");
 
     try {
       await enablePushNotifications();
       const saved = await update({ notifications: true });
-
       if (saved) setStatus("Notifications enabled ♥");
     } catch (error) {
       console.error("Notification setup failed:", error);
@@ -210,26 +225,28 @@ export default function Settings({ ctx }) {
 
   async function handleInvite(event) {
     event.preventDefault();
-
     const email = inviteEmail.trim().toLowerCase();
 
     if (!email) {
       setInviteStatus("Enter their email address first.");
       return;
     }
-
     if (email === user.email?.toLowerCase()) {
       setInviteStatus("You can't invite your own account.");
       return;
     }
-
-    if (partner) {
+    if (effectivePartner) {
       setInviteStatus("Your Space already has two members.");
       return;
     }
-
     if (!space?.id) {
       setInviteStatus("Your Space isn't ready yet. Please try again.");
+      return;
+    }
+    if (sentInvites.some((inv) => inv.invitedEmail === email)) {
+      setInviteStatus(
+        `An invite is already pending for ${email}. Cancel it first or use the existing link.`
+      );
       return;
     }
 
@@ -249,13 +266,18 @@ export default function Settings({ ctx }) {
       );
 
       const link = `${window.location.origin}/join?invite=${encodeURIComponent(inviteId)}`;
-
       setInviteLink(link);
       setInviteEmail("");
       setInviteStatus("Invite created ♥ Copy the link or share it.");
     } catch (error) {
       console.error("Invite creation failed:", error);
-      setInviteStatus(error?.message || "Couldn't send the invite.");
+      if (error?.code === "permission-denied") {
+        setInviteStatus(
+          "Permission denied. The Space must have exactly 1 member to send a new invite. If your partner was just removed, wait a moment and try again."
+        );
+      } else {
+        setInviteStatus(error?.message || "Couldn't send the invite.");
+      }
     } finally {
       setInviteBusy(false);
     }
@@ -263,7 +285,6 @@ export default function Settings({ ctx }) {
 
   async function copyText(value, successMsg = "Copied!") {
     if (!value) return;
-
     try {
       await navigator.clipboard.writeText(value);
       setCopyStatus(successMsg);
@@ -297,7 +318,13 @@ export default function Settings({ ctx }) {
       setSpaceStatus(`Joined "${invite.spaceName || "Space"}" ♥`);
     } catch (error) {
       console.error("Accept received invite failed:", error);
-      setSpaceStatus(error?.message || "Couldn't accept this invite.");
+      if (error?.code === "permission-denied") {
+        setSpaceStatus(
+          "Permission denied. Make sure the latest firestore.rules are published, then try again."
+        );
+      } else {
+        setSpaceStatus(error?.message || "Couldn't accept this invite.");
+      }
     } finally {
       setAcceptingInviteId("");
     }
@@ -310,7 +337,6 @@ export default function Settings({ ctx }) {
       setManualInviteError("Paste a valid invite link or invite code first.");
       return;
     }
-
     setManualInviteError("");
     navigate(`/join?invite=${encodeURIComponent(code)}`);
   }
@@ -340,10 +366,20 @@ export default function Settings({ ctx }) {
     try {
       await removePartnerFromSpace(space.id, user.uid, partner.uid);
       setShowRemovePartnerConfirm(false);
-      setInviteStatus("Partner seat freed ♥ You can now send a new invite or enable discovery.");
+      setLocalPartnerRemoved(true);
+      setInviteLink("");
+      setInviteStatus(
+        "Partner seat freed ♥ You can now send a new invite or enable discovery."
+      );
     } catch (error) {
       console.error("Remove partner seat failed:", error);
-      setInviteStatus(error?.message || "Could not free the member seat.");
+      if (error?.code === "permission-denied") {
+        setInviteStatus(
+          "Permission denied. Please publish the updated firestore.rules and space.js changes, then try again."
+        );
+      } else {
+        setInviteStatus(error?.message || "Could not free the member seat.");
+      }
     } finally {
       setRemovingPartner(false);
     }
@@ -351,9 +387,7 @@ export default function Settings({ ctx }) {
 
   function shareOnWhatsApp() {
     if (!inviteLink) return;
-
     const message = `Join my Our Little World Space ♥\n\n${inviteLink}`;
-
     window.open(
       `https://wa.me/?text=${encodeURIComponent(message)}`,
       "_blank",
@@ -363,7 +397,6 @@ export default function Settings({ ctx }) {
 
   async function handleLeaveSpace() {
     if (!user?.uid || spaceBusy) return;
-
     setSpaceBusy(true);
     setSpaceStatus("Disconnecting your Space…");
 
@@ -382,7 +415,6 @@ export default function Settings({ ctx }) {
 
   async function handleRejoinSpace() {
     if (!user?.uid || spaceBusy) return;
-
     setSpaceBusy(true);
     setSpaceStatus("Reconnecting to your saved Space…");
 
@@ -398,7 +430,6 @@ export default function Settings({ ctx }) {
     }
   }
 
-  // OWNER: make current Space discoverable or private.
   async function handleDiscoverabilityToggle() {
     if (!space?.id || !user?.uid || discoverBusy) return;
 
@@ -411,7 +442,6 @@ export default function Settings({ ctx }) {
     }
 
     const nextValue = !isDiscoverable;
-
     setDiscoverBusy(true);
     setOwnerDiscoverStatus({
       text: nextValue ? "Publishing Space…" : "Making Space private…",
@@ -422,7 +452,6 @@ export default function Settings({ ctx }) {
       await setSpaceDiscoverable(space.id, user.uid, nextValue, {
         description: discoverDescription,
       });
-
       setIsDiscoverable(nextValue);
       setDescriptionTouched(false);
       setOwnerDiscoverStatus({
@@ -445,7 +474,6 @@ export default function Settings({ ctx }) {
     }
   }
 
-  // OWNER: update the optional short description for a published Space.
   async function handleSaveDiscoverDescription() {
     if (!space?.id || !user?.uid || discoverBusy || !isDiscoverable) return;
 
@@ -480,7 +508,6 @@ export default function Settings({ ctx }) {
     }
   }
 
-  // JOIN: connect to a Space from the public directory.
   async function handleJoinDiscoverableSpace(item) {
     if (!item?.id || !user?.uid || joinBusyId) return;
 
@@ -508,7 +535,6 @@ export default function Settings({ ctx }) {
     });
 
     try {
-      // Restore previous membership instead of adding the same UID again.
       if (isSaved) {
         await rejoinSavedSpace(user.uid);
       } else {
@@ -522,7 +548,6 @@ export default function Settings({ ctx }) {
             "You"
         );
       }
-
       setDiscoverStatus({
         text: "You're connected to this Space ♥",
         type: "success",
@@ -593,8 +618,8 @@ export default function Settings({ ctx }) {
                   <h3>{space.name || "Our Space"}</h3>
 
                   <p>
-                    {partner
-                      ? `${partner.displayName || partner.email} is in your Space`
+                    {effectivePartner
+                      ? `${effectivePartner.displayName || effectivePartner.email} is in your Space`
                       : "Your personal shared Space"}
                   </p>
                 </div>
@@ -609,8 +634,8 @@ export default function Settings({ ctx }) {
                 <div>
                   <span>YOUR PARTNER</span>
                   <strong>
-                    {partner
-                      ? partner.displayName || partner.email
+                    {effectivePartner
+                      ? effectivePartner.displayName || effectivePartner.email
                       : "Not connected yet"}
                   </strong>
                 </div>
@@ -747,7 +772,7 @@ export default function Settings({ ctx }) {
 
               {/* INVITE / RE-INVITE PARTNER SECTION */}
               <div className="invite-section-box">
-                {partner ? (
+                {effectivePartner ? (
                   <>
                     <div className="partner-connected-note">
                       <span>♥</span>
@@ -757,24 +782,25 @@ export default function Settings({ ctx }) {
                       </p>
                     </div>
 
-                    {space.createdBy === user.uid && (
-                      <div className="reinvite-owner-box">
-                        <small>
-                          Partner lost access to their old account? Free the
-                          seat to invite a new email into{" "}
-                          <strong>{space.name || "this Space"}</strong> (all
-                          shared data stays safe).
-                        </small>
-                        <button
-                          type="button"
-                          className="reinvite-seat-btn"
-                          onClick={() => setShowRemovePartnerConfirm(true)}
-                          disabled={removingPartner}
-                        >
-                          Free seat & invite a different account
-                        </button>
-                      </div>
-                    )}
+                    {/* FIXED: Owner check hata diya — ab dono members seat free kar sakte hain */}
+                    <div className="reinvite-owner-box">
+                      <small>
+                        Partner lost access to their old account? Free the
+                        seat to invite a new email into{" "}
+                        <strong>{space.name || "this Space"}</strong> (all
+                        shared data stays safe).
+                      </small>
+                      <button
+                        type="button"
+                        className="reinvite-seat-btn"
+                        onClick={() => setShowRemovePartnerConfirm(true)}
+                        disabled={removingPartner}
+                      >
+                        {removingPartner
+                          ? "Freeing seat…"
+                          : "Free seat & invite a different account"}
+                      </button>
+                    </div>
                   </>
                 ) : (
                   <form onSubmit={handleInvite} className="invite-form">
@@ -841,6 +867,39 @@ export default function Settings({ ctx }) {
                   <p className="invite-status" role="status">
                     {inviteStatus}
                   </p>
+                )}
+
+                {!effectivePartner && activeSentInvite && !inviteLink && (
+                  <div className="sent-invites-box">
+                    <label>ACTIVE PENDING INVITE</label>
+                    <div className="sent-invite-row">
+                      <div>
+                        <strong>{activeSentInvite.invitedEmail}</strong>
+                        <small>Pending · Code: {activeSentInvite.id}</small>
+                      </div>
+                      <div className="sent-invite-actions">
+                        <button
+                          type="button"
+                          className="invite-copy-btn"
+                          onClick={() => {
+                            const link = `${window.location.origin}/join?invite=${encodeURIComponent(activeSentInvite.id)}`;
+                            setInviteLink(link);
+                            copyText(link, "Link copied!");
+                          }}
+                        >
+                          Use this link
+                        </button>
+                        <button
+                          type="button"
+                          className="invite-cancel-mini"
+                          onClick={() => handleCancelSentInvite(activeSentInvite.id)}
+                          disabled={cancelBusyId === activeSentInvite.id}
+                        >
+                          {cancelBusyId === activeSentInvite.id ? "…" : "Cancel"}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
                 )}
 
                 {sentInvites.length > 0 && (
@@ -967,11 +1026,7 @@ export default function Settings({ ctx }) {
           )}
 
           {spaceStatus && (
-            <p
-              className="space-status"
-              role="status"
-              aria-live="polite"
-            >
+            <p className="space-status" role="status" aria-live="polite">
               {spaceStatus}
             </p>
           )}
@@ -995,7 +1050,6 @@ export default function Settings({ ctx }) {
               <p className="eyebrow">FIND YOUR SPACE</p>
               <h2>Discover Spaces</h2>
             </div>
-
             <span className="settings-icon">⌕</span>
           </div>
 
@@ -1035,35 +1089,20 @@ export default function Settings({ ctx }) {
             <div className="discover-space-list">
               {filteredDiscoverableSpaces.map((item) => {
                 const isCurrent = profile?.spaceId === item.id;
-
-                const isSaved =
-                  profile?.savedSpaceId === item.id &&
-                  !profile?.spaceId;
-
+                const isSaved = profile?.savedSpaceId === item.id && !profile?.spaceId;
                 const memberCount = Number(item.memberCount || 1);
                 const isFull = memberCount >= 2;
-
                 const cannotJoin =
-                  Boolean(profile?.spaceId) ||
-                  isCurrent ||
-                  (isFull && !isSaved);
+                  Boolean(profile?.spaceId) || isCurrent || (isFull && !isSaved);
 
                 return (
-                  <div
-                    className="discover-space-item"
-                    key={item.id}
-                  >
+                  <div className="discover-space-item" key={item.id}>
                     <div className="discover-space-avatar">♡</div>
-
                     <div className="discover-space-copy">
                       <strong>{item.name || "Our Space"}</strong>
-
                       {item.description && (
-                        <p className="discover-space-desc">
-                          {item.description}
-                        </p>
+                        <p className="discover-space-desc">{item.description}</p>
                       )}
-
                       <small>
                         {memberCount}/2 members
                         {isCurrent
@@ -1075,16 +1114,11 @@ export default function Settings({ ctx }) {
                               : " · Discoverable"}
                       </small>
                     </div>
-
                     <button
                       type="button"
                       className="discover-join-btn"
-                      onClick={() =>
-                        handleJoinDiscoverableSpace(item)
-                      }
-                      disabled={
-                        cannotJoin || joinBusyId === item.id
-                      }
+                      onClick={() => handleJoinDiscoverableSpace(item)}
+                      disabled={cannotJoin || joinBusyId === item.id}
                     >
                       {joinBusyId === item.id
                         ? isSaved
@@ -1107,13 +1141,11 @@ export default function Settings({ ctx }) {
           ) : (
             <div className="discover-empty-state">
               <span>♡</span>
-
               <strong>
                 {spaceSearch.trim()
                   ? "No matching Spaces"
                   : "No discoverable Spaces yet"}
               </strong>
-
               <p>
                 {spaceSearch.trim()
                   ? "Try another Space name."
@@ -1146,25 +1178,19 @@ export default function Settings({ ctx }) {
               <p className="eyebrow">YOUR ALERTS</p>
               <h2>Stay connected</h2>
             </div>
-
             <span className="settings-icon">⌁</span>
           </div>
 
           <div className="setting-row">
             <div>
               <strong>Browser notifications</strong>
-              <small>
-                Alerts for supported connection and partner activity.
-              </small>
+              <small>Alerts for supported connection and partner activity.</small>
             </div>
-
             <button
               type="button"
               className={`toggle ${settings.notifications ? "on" : ""}`}
               onClick={() =>
-                settings.notifications
-                  ? disableNotifications()
-                  : enableNotifications()
+                settings.notifications ? disableNotifications() : enableNotifications()
               }
               disabled={notificationBusy}
               aria-label="Toggle browser notifications"
@@ -1177,19 +1203,12 @@ export default function Settings({ ctx }) {
           <div className="setting-row">
             <div>
               <strong>Daily reminder</strong>
-              <small>
-                A gentle reminder for your daily check-in.
-              </small>
+              <small>A gentle reminder for your daily check-in.</small>
             </div>
-
             <button
               type="button"
               className={`toggle ${settings.dailyReminder ? "on" : ""}`}
-              onClick={() =>
-                update({
-                  dailyReminder: !settings.dailyReminder,
-                })
-              }
+              onClick={() => update({ dailyReminder: !settings.dailyReminder })}
               aria-label="Toggle daily reminder"
               aria-pressed={Boolean(settings.dailyReminder)}
             >
@@ -1202,26 +1221,19 @@ export default function Settings({ ctx }) {
             <input
               type="time"
               value={settings.reminderTime}
-              onChange={(event) =>
-                update({ reminderTime: event.target.value })
-              }
+              onChange={(event) => update({ reminderTime: event.target.value })}
             />
           </label>
 
           <div className="setting-row">
             <div>
               <strong>Soft sounds</strong>
-              <small>
-                Subtle sounds for supported interactions.
-              </small>
+              <small>Subtle sounds for supported interactions.</small>
             </div>
-
             <button
               type="button"
               className={`toggle ${settings.sounds ? "on" : ""}`}
-              onClick={() =>
-                update({ sounds: !settings.sounds })
-              }
+              onClick={() => update({ sounds: !settings.sounds })}
               aria-label="Toggle sounds"
               aria-pressed={Boolean(settings.sounds)}
             >
@@ -1230,14 +1242,8 @@ export default function Settings({ ctx }) {
           </div>
 
           {(status || notificationBusy) && (
-            <p
-              className="settings-status"
-              role="status"
-              aria-live="polite"
-            >
-              {notificationBusy
-                ? "Registering this device…"
-                : status}
+            <p className="settings-status" role="status" aria-live="polite">
+              {notificationBusy ? "Registering this device…" : status}
             </p>
           )}
         </GlassCard>
@@ -1249,15 +1255,12 @@ export default function Settings({ ctx }) {
               <p className="eyebrow">YOUR BOUNDARIES</p>
               <h2>Private by nature</h2>
             </div>
-
             <span className="settings-icon">⌑</span>
           </div>
-
           <p className="settings-description">
             Your personal information stays under your authenticated
             account, separate from the shared Space.
           </p>
-
           <div className="privacy-pills">
             <span>🔒 Private diary</span>
             <span>🌸 Private cycle</span>
@@ -1267,40 +1270,28 @@ export default function Settings({ ctx }) {
         </GlassCard>
 
         {/* ACCOUNT */}
-        <GlassCard
-          accent="him"
-          className="settings-card account-card"
-        >
+        <GlassCard accent="him" className="settings-card account-card">
           <div className="settings-card-top">
             <div>
               <p className="eyebrow">YOUR ACCOUNT</p>
               <h2>Account details</h2>
             </div>
-
             <span className="settings-icon">◉</span>
           </div>
 
           <div className="account-identity">
             <div className="account-avatar">
-              {(profile?.displayName || user.email || "U")
-                .charAt(0)
-                .toUpperCase()}
+              {(profile?.displayName || user.email || "U").charAt(0).toUpperCase()}
             </div>
-
             <div>
               <strong>
-                {profile?.displayName ||
-                  user.email?.split("@")[0]}
+                {profile?.displayName || user.email?.split("@")[0]}
               </strong>
               <small>{user.email}</small>
             </div>
           </div>
 
-          <button
-            type="button"
-            className="signout-btn"
-            onClick={handleLogout}
-          >
+          <button type="button" className="signout-btn" onClick={handleLogout}>
             Log out of this account <span>↗</span>
           </button>
 
@@ -1319,9 +1310,7 @@ export default function Settings({ ctx }) {
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             onClick={() => {
-              if (!spaceBusy) {
-                setShowLeaveConfirm(false);
-              }
+              if (!spaceBusy) setShowLeaveConfirm(false);
             }}
           >
             <motion.div
@@ -1332,28 +1321,21 @@ export default function Settings({ ctx }) {
               onClick={(event) => event.stopPropagation()}
             >
               <span className="confirm-heart">♡</span>
-
               <p className="eyebrow">YOUR SHARED WORLD</p>
-
               <h2>Disconnect from this Space?</h2>
-
               <p>
                 You will temporarily disconnect, but your membership and
                 shared memories will remain saved. You can rejoin later
                 without an invitation.
               </p>
-
               <button
                 type="button"
                 className="confirm-leave-btn"
                 onClick={handleLeaveSpace}
                 disabled={spaceBusy}
               >
-                {spaceBusy
-                  ? "Disconnecting…"
-                  : "Yes, disconnect"}
+                {spaceBusy ? "Disconnecting…" : "Yes, disconnect"}
               </button>
-
               <button
                 type="button"
                 className="confirm-cancel-btn"
@@ -1376,9 +1358,7 @@ export default function Settings({ ctx }) {
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             onClick={() => {
-              if (!removingPartner) {
-                setShowRemovePartnerConfirm(false);
-              }
+              if (!removingPartner) setShowRemovePartnerConfirm(false);
             }}
           >
             <motion.div
@@ -1389,18 +1369,14 @@ export default function Settings({ ctx }) {
               onClick={(event) => event.stopPropagation()}
             >
               <span className="confirm-heart">♡</span>
-
               <p className="eyebrow">FREE MEMBER SEAT</p>
-
               <h2>Remove {partner.displayName || partner.email}?</h2>
-
               <p>
                 This frees the second seat in{" "}
                 <strong>{space?.name || "this Space"}</strong> so you can
                 invite a new account. All memories, voice notes, albums and
                 shared data will remain safe and untouched.
               </p>
-
               <button
                 type="button"
                 className="confirm-leave-btn"
@@ -1409,7 +1385,6 @@ export default function Settings({ ctx }) {
               >
                 {removingPartner ? "Freeing seat…" : "Yes, free seat"}
               </button>
-
               <button
                 type="button"
                 className="confirm-cancel-btn"

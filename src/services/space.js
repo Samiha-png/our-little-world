@@ -1,4 +1,3 @@
-
 /* =========================================================================
    SPACE SERVICE
    Firebase is the source of truth.
@@ -71,54 +70,77 @@ export function parseInviteId(rawInput) {
 }
 
 /* =========================================================================
-   OWNER-ONLY: REMOVE PARTNER SEAT (FOR RE-INVITING A NEW ACCOUNT)
+   MEMBER CAN FREE PARTNER SEAT (FOR RE-INVITING A NEW ACCOUNT)
    Does NOT delete the Space or any shared memories, albums, or voice notes.
    ========================================================================= */
-
-export async function removePartnerFromSpace(spaceId, ownerUid, partnerUid) {
-  if (!spaceId || !ownerUid || !partnerUid) {
+export async function removePartnerFromSpace(spaceId, callerUid, partnerUid) {
+  if (!spaceId || !callerUid || !partnerUid) {
     throw new Error("Missing Space or member information.");
   }
-
-  if (ownerUid === partnerUid) {
-    throw new Error("The Space owner cannot remove themselves.");
+  if (callerUid === partnerUid) {
+    throw new Error("You cannot remove yourself.");
   }
 
   const spaceRef = doc(db, "spaces", spaceId);
-  const publicRef = doc(db, "publicSpaces", spaceId);
 
+  // 1. Space doc se partner ko remove karo (member can do this)
   await runTransaction(db, async (tx) => {
-    const [spaceSnap, publicSnap] = await Promise.all([
-      tx.get(spaceRef),
-      tx.get(publicRef),
-    ]);
+    const spaceSnap = await tx.get(spaceRef);
 
     if (!spaceSnap.exists()) {
       throw new Error("This Space could not be found.");
     }
 
     const spaceData = spaceSnap.data();
-    if (spaceData.createdBy !== ownerUid) {
-      throw new Error("Only the Space owner can free a member seat.");
-    }
-
     const existingUids = Array.isArray(spaceData.memberUids)
       ? spaceData.memberUids
       : [];
-    const remainingCount = existingUids.filter((id) => id !== partnerUid).length;
+
+    if (!existingUids.includes(callerUid)) {
+      throw new Error("Only a Space member can free a member seat.");
+    }
+    if (!existingUids.includes(partnerUid)) {
+      throw new Error("That person is not a member of this Space.");
+    }
 
     tx.update(spaceRef, {
       memberUids: arrayRemove(partnerUid),
       [`members.${partnerUid}`]: deleteField(),
+      updatedAt: serverTimestamp(),
     });
-
-    if (publicSnap.exists()) {
-      tx.update(publicRef, {
-        memberCount: Math.max(1, Math.min(2, remainingCount)),
-        updatedAt: serverTimestamp(),
-      });
-    }
   });
+
+  // 2. Partner ka user doc clear karo (best-effort, transaction ke bahar)
+  try {
+    await setDoc(
+      doc(db, "users", partnerUid),
+      {
+        spaceId: null,
+        savedSpaceId: spaceId,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+  } catch (e) {
+    console.warn(
+      "Partner user doc could not be cleared (will clear when they open app):",
+      e
+    );
+  }
+
+  // 3. Public listing count update (best-effort)
+  try {
+    await setDoc(
+      doc(db, "publicSpaces", spaceId),
+      {
+        memberCount: 1,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+  } catch (e) {
+    // publicSpaces doc may not exist — safe to ignore
+  }
 
   return true;
 }
@@ -273,12 +295,6 @@ export function listenToSpace(spaceId, callback, onError) {
 
 /* =========================================================================
    LEAVE SPACE — TEMPORARY DISCONNECT
-   -------------------------------------------------------------------------
-   IMPORTANT:
-   - Does NOT delete the Space.
-   - Does NOT delete shared data.
-   - Does NOT remove UID from memberUids.
-   - Saves the Space ID as savedSpaceId.
    ========================================================================= */
 
 export async function leaveSpace(uid) {
@@ -323,9 +339,6 @@ export async function leaveSpace(uid) {
 
 /* =========================================================================
    REJOIN SAVED SPACE
-   -------------------------------------------------------------------------
-   The user must still be a member of the saved Space.
-   No email or invitation is required.
    ========================================================================= */
 
 export async function rejoinSavedSpace(uid) {
@@ -506,7 +519,6 @@ export async function getInvite(inviteId) {
 /* =========================================================================
    ACCEPT INVITE
 ========================================================================= */
-
 export async function acceptInvite(
   inviteId,
   uid,
@@ -515,22 +527,11 @@ export async function acceptInvite(
 ) {
   const normalizedEmail = normalizeEmail(email);
 
-  if (!inviteId) {
-    throw new Error("Invitation ID is missing.");
-  }
+  if (!inviteId) throw new Error("Invitation ID is missing.");
+  if (!uid) throw new Error("Your account information is missing.");
+  if (!normalizedEmail) throw new Error("Your email information is missing.");
 
-  if (!uid) {
-    throw new Error("Your account information is missing.");
-  }
-
-  if (!normalizedEmail) {
-    throw new Error("Your email information is missing.");
-  }
-
-  const finalDisplayName = safeDisplayName(
-    displayName,
-    normalizedEmail
-  );
+  const finalDisplayName = safeDisplayName(displayName, normalizedEmail);
 
   try {
     await runTransaction(db, async (tx) => {
@@ -547,9 +548,7 @@ export async function acceptInvite(
         throw new Error("This invite was already used.");
       }
 
-      if (
-        normalizeEmail(invite.invitedEmail) !== normalizedEmail
-      ) {
+      if (normalizeEmail(invite.invitedEmail) !== normalizedEmail) {
         throw new Error("This invite isn't for your account.");
       }
 
@@ -560,17 +559,16 @@ export async function acceptInvite(
       const spaceRef = doc(db, "spaces", invite.spaceId);
       const publicRef = doc(db, "publicSpaces", invite.spaceId);
       const userRef = doc(db, "users", uid);
+
       const publicSnap = await tx.get(publicRef);
 
       tx.update(spaceRef, {
         memberUids: arrayUnion(uid),
-
         [`members.${uid}`]: {
           displayName: finalDisplayName,
           email: normalizedEmail,
           joinedAt: Date.now(),
         },
-
         lastInviteId: inviteId,
       });
 
@@ -597,10 +595,8 @@ export async function acceptInvite(
           uid,
           email: normalizedEmail,
           displayName: finalDisplayName,
-
           spaceId: invite.spaceId,
           savedSpaceId: invite.spaceId,
-
           updatedAt: serverTimestamp(),
         },
         { merge: true }
@@ -610,6 +606,12 @@ export async function acceptInvite(
     return true;
   } catch (error) {
     console.error("[Firebase] Failed to accept invite:", error);
+
+    if (error?.code === "permission-denied") {
+      throw new Error(
+        "Could not join this Space. Please make sure you are logged in with the invited email, and that the Space has an open seat."
+      );
+    }
     throw error;
   }
 }
@@ -682,14 +684,10 @@ export function otherMembers(space, myUid) {
     }));
 }
 
-
 /* =========================================================================
    DISCOVERABLE SPACES
-   Public directory contains ONLY safe display metadata.
-   Private Space data remains under /spaces/{spaceId}.
 ========================================================================= */
 
-/** Live list of Spaces whose owners explicitly enabled discovery. */
 export function listenDiscoverableSpaces(callback, onError) {
   const publicQuery = query(
     collection(db, "publicSpaces"),
@@ -715,7 +713,6 @@ export function listenDiscoverableSpaces(callback, onError) {
   );
 }
 
-/** Owner-only publish/unpublish. Public document contains no member emails. */
 export async function setSpaceDiscoverable(
   spaceId,
   uid,
@@ -783,7 +780,6 @@ export async function setSpaceDiscoverable(
   });
 }
 
-/** Join a published Space. User must not already have an active Space. */
 export async function joinDiscoverableSpace(
   spaceId,
   uid,
@@ -807,9 +803,6 @@ export async function joinDiscoverableSpace(
 
   try {
     await runTransaction(db, async (tx) => {
-      // All transaction reads happen before writes.
-      // A non-member must never read the private /spaces document.
-      // The public listing provides only the safe member count needed here.
       const [userSnap, publicSnap] = await Promise.all([
         tx.get(userRef),
         tx.get(publicRef),
