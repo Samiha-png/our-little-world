@@ -27,6 +27,14 @@ export default function NotificationBell({ spaceId, uid }) {
       (items) => {
         setNotifications(items);
         setError("");
+      },
+      (err) => {
+        setNotifications([]);
+        setError(
+          err?.code === "permission-denied"
+            ? "Notifications unavailable — check your Space membership."
+            : "Could not load notifications right now."
+        );
       }
     );
 

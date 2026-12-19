@@ -55,6 +55,7 @@ export default function Voices({ ctx }) {
 
   /* ----------------------------- refs ----------------------------- */
   const recorderRef = useRef(null);
+  const audioFileInputRef = useRef(null);
   const streamRef = useRef(null);
   const chunksRef = useRef([]);
   const recordingTimerRef = useRef(null);
@@ -331,6 +332,48 @@ export default function Voices({ ctx }) {
           ? "Please allow microphone access in your browser settings."
           : "Couldn't access the microphone. Please check your device."
       );
+    }
+  }
+
+  async function handleAudioFileUpload(event) {
+    const file = event.target.files?.[0];
+    // Allow selecting the same file again after an upload attempt.
+    event.target.value = "";
+    if (!file) return;
+
+    const allowedExtensions = /\\.(mp3|m4a|aac|wav|ogg|oga|opus|webm|mp4|3gp|amr)$/i;
+    const isAudio = file.type?.startsWith("audio/") || allowedExtensions.test(file.name);
+
+    if (!isAudio) {
+      setVoiceError("Please choose an audio file such as MP3, M4A, WAV, OGG or WEBM.");
+      return;
+    }
+
+    if (file.size > 25 * 1024 * 1024) {
+      setVoiceError("Audio file is too large. Please choose a file under 25 MB.");
+      return;
+    }
+
+    if (!spaceId || !user?.uid) {
+      setVoiceError("Your shared space is not ready. Please refresh and try again.");
+      return;
+    }
+
+    const title = file.name.replace(/\\.[^/.]+$/, "").trim().slice(0, 80) || "Voice note";
+    setVoiceError("");
+    setSavingVoice(true);
+
+    try {
+      await addVoiceNote(spaceId, user.uid, myName, {
+        file,
+        duration: 0,
+        title,
+      });
+    } catch (error) {
+      console.error("[Voices] audio file upload failed", error);
+      setVoiceError(error?.message || "Couldn't upload this audio file. Please try again.");
+    } finally {
+      setSavingVoice(false);
     }
   }
 
@@ -627,6 +670,29 @@ export default function Voices({ ctx }) {
                 ? "Tap stop when you're done."
                 : "Your recording will appear below after it uploads."}
             </p>
+
+            <div className="voices-upload-area">
+              <input
+                ref={audioFileInputRef}
+                className="voices-file-input"
+                type="file"
+                accept="audio/*,.mp3,.m4a,.aac,.wav,.ogg,.oga,.opus,.webm,.mp4,.3gp,.amr"
+                onChange={handleAudioFileUpload}
+                disabled={savingVoice || isRecording}
+              />
+              <button
+                type="button"
+                className="voices-upload-button"
+                onClick={() => audioFileInputRef.current?.click()}
+                disabled={savingVoice || isRecording}
+              >
+                <span aria-hidden="true">↑</span>
+                {savingVoice ? "Uploading…" : "Upload an audio file"}
+              </button>
+              <span className="voices-upload-hint">
+                Add a downloaded voice note · up to 25 MB
+              </span>
+            </div>
           </div>
 
           {voiceError && (
@@ -726,8 +792,8 @@ export default function Voices({ ctx }) {
             <div className="voices-empty-icon">♫</div>
             <h3>Your library is waiting</h3>
             <p>
-              Record your first little voice memory and it will show up
-              here.
+              Record a new voice or upload an audio file, and it will
+              show up here.
             </p>
           </motion.div>
         ) : (

@@ -19,18 +19,136 @@ service cloud.firestore {
       return request.auth.token.email.lower();
     }
 
+    function userPath(uid) {
+      return /databases/$(database)/documents/users/$(uid);
+    }
+
+    function spacePath(spaceId) {
+      return /databases/$(database)/documents/spaces/$(spaceId);
+    }
+
+    function publicSpacePath(spaceId) {
+      return /databases/$(database)/documents/publicSpaces/$(spaceId);
+    }
+
     function spaceDoc(spaceId) {
-      return get(
-        /databases/$(database)/documents/spaces/$(spaceId)
-      );
+      return get(spacePath(spaceId));
     }
 
     function isSpaceMember(spaceId) {
       return signedIn()
-        && exists(
-          /databases/$(database)/documents/spaces/$(spaceId)
+        && exists(spacePath(spaceId))
+        && (spaceDoc(spaceId).data.get('memberUids', []) is list)
+        && myUid() in spaceDoc(spaceId).data.get('memberUids', []);
+    }
+
+    function isSpaceOwner(spaceId) {
+      return signedIn()
+        && exists(spacePath(spaceId))
+        && spaceDoc(spaceId).data.get('createdBy', '') == myUid();
+    }
+
+    function isValidPublicSpaceData(spaceId, data) {
+      return data.keys().hasOnly([
+          'spaceId',
+          'ownerUid',
+          'name',
+          'description',
+          'memberCount',
+          'discoverable',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.spaceId == spaceId
+        && data.ownerUid == myUid()
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 80
+        && (
+          !('description' in data)
+          || (
+            data.description is string
+            && data.description.size() <= 160
+          )
         )
-        && myUid() in spaceDoc(spaceId).data.memberUids;
+        && data.discoverable is bool
+        && data.memberCount is int
+        && data.memberCount >= 1
+        && data.memberCount <= 2
+        && data.memberCount == spaceDoc(spaceId).data.get('memberUids', []).size();
+    }
+
+    function isInviteJoin(spaceId) {
+      return signedIn()
+        && (resource.data.get('memberUids', []) is list)
+        && !(myUid() in resource.data.get('memberUids', []))
+        && myUid() in request.resource.data.memberUids
+        && request.resource.data.memberUids.size()
+           == resource.data.memberUids.size() + 1
+        && request.resource.data.memberUids.size() <= 2
+        && request.resource.data.memberUids.hasAll(
+          resource.data.memberUids
+        )
+        && request.resource.data.members[myUid()] != null
+        && 'lastInviteId' in request.resource.data
+        && exists(
+          /databases/$(database)/documents/invites/$(request.resource.data.lastInviteId)
+        )
+        && get(
+          /databases/$(database)/documents/invites/$(request.resource.data.lastInviteId)
+        ).data.spaceId == spaceId
+        && get(
+          /databases/$(database)/documents/invites/$(request.resource.data.lastInviteId)
+        ).data.invitedEmail == myEmail()
+        && get(
+          /databases/$(database)/documents/invites/$(request.resource.data.lastInviteId)
+        ).data.status == 'pending';
+    }
+
+    function isDiscoverableJoin(spaceId) {
+      return signedIn()
+        && exists(userPath(myUid()))
+        && get(userPath(myUid())).data.get('spaceId', null) == null
+        && exists(publicSpacePath(spaceId))
+        && get(publicSpacePath(spaceId)).data.discoverable == true
+        && get(publicSpacePath(spaceId)).data.memberCount is int
+        && get(publicSpacePath(spaceId)).data.memberCount < 2
+        && (resource.data.get('memberUids', []) is list)
+        && !(myUid() in resource.data.get('memberUids', []))
+        && myUid() in request.resource.data.memberUids
+        && request.resource.data.memberUids.size()
+           == resource.data.memberUids.size() + 1
+        && request.resource.data.memberUids.size() <= 2
+        && request.resource.data.memberUids.hasAll(
+          resource.data.memberUids
+        )
+        && request.resource.data.diff(resource.data)
+           .affectedKeys()
+           .hasOnly(['memberUids', 'members'])
+        && request.resource.data.members
+           .diff(resource.data.get('members', {}))
+           .affectedKeys()
+           .hasOnly([myUid()])
+        && request.resource.data.members[myUid()] is map
+        && request.resource.data.members[myUid()].email == myEmail()
+        && getAfter(publicSpacePath(spaceId)).data.memberCount
+           == request.resource.data.memberUids.size()
+        && getAfter(userPath(myUid())).data.spaceId == spaceId
+        && getAfter(userPath(myUid())).data.savedSpaceId == spaceId;
+    }
+
+    function isMemberCountSyncOnJoin(spaceId) {
+      return signedIn()
+        && exists(spacePath(spaceId))
+        && !(myUid() in spaceDoc(spaceId).data.get('memberUids', []))
+        && myUid() in getAfter(spacePath(spaceId)).data.memberUids
+        && request.resource.data.diff(resource.data)
+           .affectedKeys()
+           .hasOnly(['memberCount', 'updatedAt'])
+        && request.resource.data.memberCount is int
+        && request.resource.data.memberCount
+           == getAfter(spacePath(spaceId)).data.memberUids.size()
+        && request.resource.data.memberCount <= 2;
     }
 
     // ============================================================
@@ -139,31 +257,8 @@ service cloud.firestore {
       // ==========================================================
 
       allow update: if isSpaceMember(spaceId)
-        || (
-          signedIn()
-          && !(myUid() in resource.data.memberUids)
-          && myUid() in request.resource.data.memberUids
-          && request.resource.data.memberUids.size()
-             == resource.data.memberUids.size() + 1
-          && request.resource.data.memberUids.size() <= 2
-          && request.resource.data.memberUids.hasAll(
-            resource.data.memberUids
-          )
-          && request.resource.data.members[myUid()] != null
-          && 'lastInviteId' in request.resource.data
-          && exists(
-            /databases/$(database)/documents/invites/$(request.resource.data.lastInviteId)
-          )
-          && get(
-            /databases/$(database)/documents/invites/$(request.resource.data.lastInviteId)
-          ).data.spaceId == spaceId
-          && get(
-            /databases/$(database)/documents/invites/$(request.resource.data.lastInviteId)
-          ).data.invitedEmail == myEmail()
-          && get(
-            /databases/$(database)/documents/invites/$(request.resource.data.lastInviteId)
-          ).data.status == 'pending'
-        );
+        || isInviteJoin(spaceId)
+        || isDiscoverableJoin(spaceId);
 
       allow delete: if false;
 
@@ -292,6 +387,30 @@ service cloud.firestore {
 
 
       // ==========================================================
+      // ALBUMS (SHARED PHOTO FOLDERS)
+      // ==========================================================
+
+      match /albums/{albumId} {
+
+        allow read: if isSpaceMember(spaceId);
+
+        allow create: if isSpaceMember(spaceId)
+          && request.resource.data.createdByUid == myUid()
+          && request.resource.data.name is string
+          && request.resource.data.name.size() >= 1
+          && request.resource.data.name.size() <= 100;
+
+        allow update: if isSpaceMember(spaceId)
+          && request.resource.data.name is string
+          && request.resource.data.name.size() >= 1
+          && request.resource.data.name.size() <= 100;
+
+        allow delete: if isSpaceMember(spaceId)
+          && resource.data.createdByUid == myUid();
+      }
+
+
+      // ==========================================================
       // MEMORIES
       // ==========================================================
 
@@ -308,7 +427,17 @@ service cloud.firestore {
             ||
             request.resource.data.diff(resource.data)
               .affectedKeys()
-              .hasOnly(['reactions'])
+              .hasOnly([
+                'reactions',
+                'isFavorite',
+                'favoritedByUid',
+                'caption',
+                'title',
+                'albumId',
+                'albumName',
+                'albumPath',
+                'updatedAt'
+              ])
           );
 
         allow delete: if isSpaceMember(spaceId)
@@ -440,6 +569,48 @@ service cloud.firestore {
         // Both partners can remove a wish
         allow delete: if isSpaceMember(spaceId);
       }
+    }
+
+
+    // ============================================================
+    // PUBLIC SPACES (DISCOVER SPACES DIRECTORY)
+    // Stores ONLY safe display metadata (no member emails/content).
+    // Private Space data remains strictly under /spaces/{spaceId}.
+    // ============================================================
+
+    match /publicSpaces/{spaceId} {
+
+      // Only signed-in users can list discoverable Spaces.
+      allow list: if signedIn()
+        && resource.data.discoverable == true;
+
+      // Single-doc get supports:
+      // - non-existent doc checks during invite acceptance (resource == null)
+      // - discoverable Space listings
+      // - Space owner checking their own listing
+      allow get: if signedIn()
+        && (
+          resource == null
+          || resource.data.discoverable == true
+          || isSpaceOwner(spaceId)
+        );
+
+      // Only the Space owner (and active member) can publish a listing.
+      allow create: if isSpaceOwner(spaceId)
+        && isSpaceMember(spaceId)
+        && isValidPublicSpaceData(spaceId, request.resource.data);
+
+      // Owner can update listing metadata/visibility; a joining user can
+      // ONLY sync memberCount + updatedAt inside the atomic join transaction.
+      allow update: if (
+          isSpaceOwner(spaceId)
+          && isSpaceMember(spaceId)
+          && isValidPublicSpaceData(spaceId, request.resource.data)
+        )
+        || isMemberCountSyncOnJoin(spaceId);
+
+      // Only the Space owner can remove the Space from discovery.
+      allow delete: if isSpaceOwner(spaceId);
     }
 
 

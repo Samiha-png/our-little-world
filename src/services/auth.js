@@ -52,8 +52,20 @@ export async function getUserDoc(uid) {
   return snap.exists() ? snap.data() : null;
 }
 
-export function listenUserDoc(uid, callback) {
-  return onSnapshot(doc(db, "users", uid), (snap) => callback(snap.exists() ? snap.data() : null));
+export function listenUserDoc(uid, callback, onError) {
+  if (!uid) {
+    callback(null);
+    return () => {};
+  }
+
+  return onSnapshot(
+    doc(db, "users", uid),
+    (snap) => callback(snap.exists() ? snap.data() : null),
+    (error) => {
+      console.error("[Firebase listener] user profile:", error);
+      if (typeof onError === "function") onError(error);
+    }
+  );
 }
 
 export async function setUserSettings(uid, settings) {

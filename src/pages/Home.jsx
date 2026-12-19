@@ -74,10 +74,13 @@ export default function Home({ ctx }) {
 
   const {
     spaceId,
+    space,
     user,
     profile,
     partner,
   } = ctx;
+
+  const activeSpaceId = space?.id || null;
 
   const [tasks, setTasks] = useState([]);
   const [day, setDay] = useState({ users: {} });
@@ -95,21 +98,21 @@ export default function Home({ ctx }) {
   ========================================================= */
 
   useEffect(() => {
-    if (!spaceId || !user?.uid) return;
+    if (!activeSpaceId || !user?.uid) return;
 
     const unsubscribers = [];
 
     unsubscribers.push(
-      listenTasks(spaceId, setTasks)
+      listenTasks(activeSpaceId, setTasks)
     );
 
     unsubscribers.push(
-      listenDay(spaceId, dateStr, setDay)
+      listenDay(activeSpaceId, dateStr, setDay)
     );
 
     unsubscribers.push(
       listenSharedMoodsToday(
-        spaceId,
+        activeSpaceId,
         dateStr,
         setMoods
       )
@@ -117,14 +120,14 @@ export default function Home({ ctx }) {
 
     unsubscribers.push(
       listenRecentDailyConnections(
-        spaceId,
+        activeSpaceId,
         1,
         setConnections
       )
     );
 
     unsubscribers.push(
-      listenMemories(spaceId, (items) => {
+      listenMemories(activeSpaceId, (items) => {
         setMemories(items || []);
         setLoadingMemories(false);
       })
@@ -132,7 +135,7 @@ export default function Home({ ctx }) {
 
     unsubscribers.push(
       listenNotifications(
-        spaceId,
+        activeSpaceId,
         user.uid,
         setNotifications
       )
@@ -145,14 +148,14 @@ export default function Home({ ctx }) {
         }
       });
     };
-  }, [spaceId, user?.uid, dateStr]);
+  }, [activeSpaceId, user?.uid, dateStr]);
 
   /* =========================================================
      30 DAY LISTENERS
   ========================================================= */
 
   useEffect(() => {
-    if (!spaceId) return;
+    if (!activeSpaceId) return;
 
     const unsubscribers = [];
 
@@ -160,7 +163,7 @@ export default function Home({ ctx }) {
       const key = getPreviousDateKey(i);
 
       const unsubscribe = listenDay(
-        spaceId,
+        activeSpaceId,
         key,
         (data) => {
           setWeeklyDays((prev) => ({
@@ -180,7 +183,7 @@ export default function Home({ ctx }) {
         }
       });
     };
-  }, [spaceId]);
+  }, [activeSpaceId]);
 
   /* =========================================================
      BASIC DATA

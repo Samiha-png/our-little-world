@@ -1,9 +1,16 @@
 
 import { useEffect, useState } from "react";
-import { motion } from "framer-motion";
+import { motion, AnimatePresence } from "framer-motion";
 import GlassCard from "../components/GlassCard";
 import { setUserSettings, signOutUser } from "../services/auth";
-import { sendInvite } from "../services/space";
+import {
+  sendInvite,
+  leaveSpace,
+  rejoinSavedSpace,
+  listenDiscoverableSpaces,
+  setSpaceDiscoverable,
+  joinDiscoverableSpace,
+} from "../services/space";
 import { enablePushNotifications } from "../services/notifications";
 import "./Settings.css";
 
@@ -15,7 +22,7 @@ const DEFAULTS = {
 };
 
 export default function Settings({ ctx }) {
-  const { user, profile, space, partner } = ctx;
+  const { user, profile, space, partner, spaceError } = ctx;
 
   const [settings, setSettings] = useState({
     ...DEFAULTS,
@@ -30,12 +37,96 @@ export default function Settings({ ctx }) {
   const [copyStatus, setCopyStatus] = useState("");
   const [notificationBusy, setNotificationBusy] = useState(false);
 
+  const [spaceBusy, setSpaceBusy] = useState(false);
+  const [spaceStatus, setSpaceStatus] = useState("");
+  const [showLeaveConfirm, setShowLeaveConfirm] = useState(false);
+  const [showRejoin, setShowRejoin] = useState(false);
+
+  // DISCOVER SPACES
+  const [discoverableSpaces, setDiscoverableSpaces] = useState([]);
+  const [discoverLoading, setDiscoverLoading] = useState(true);
+  const [discoverError, setDiscoverError] = useState("");
+  const [discoverRetryKey, setDiscoverRetryKey] = useState(0);
+  const [spaceSearch, setSpaceSearch] = useState("");
+  const [ownerDiscoverStatus, setOwnerDiscoverStatus] = useState({ text: "", type: "" });
+  const [discoverStatus, setDiscoverStatus] = useState({ text: "", type: "" });
+  const [discoverBusy, setDiscoverBusy] = useState(false);
+  const [joinBusyId, setJoinBusyId] = useState("");
+  const [isDiscoverable, setIsDiscoverable] = useState(false);
+  const [discoverDescription, setDiscoverDescription] = useState("");
+  const [descriptionTouched, setDescriptionTouched] = useState(false);
+
   useEffect(() => {
     setSettings({
       ...DEFAULTS,
       ...(profile?.settings || {}),
     });
   }, [profile]);
+
+  // Show saved Space reconnect option.
+  useEffect(() => {
+    setShowRejoin(!space && Boolean(profile?.savedSpaceId));
+  }, [space, profile?.savedSpaceId]);
+
+  // Listen to publicly discoverable Spaces.
+  useEffect(() => {
+    if (!user?.uid) {
+      setDiscoverableSpaces([]);
+      setDiscoverLoading(false);
+      setDiscoverError("");
+      return undefined;
+    }
+
+    setDiscoverLoading(true);
+    setDiscoverError("");
+
+    return listenDiscoverableSpaces(
+      (spaces) => {
+        setDiscoverableSpaces(spaces);
+        setDiscoverLoading(false);
+        setDiscoverError("");
+      },
+      (error) => {
+        setDiscoverableSpaces([]);
+        setDiscoverLoading(false);
+        setDiscoverError(
+          error?.code === "permission-denied"
+            ? "Could not load Discover Spaces because Firestore permissions denied access to publicSpaces. Publish the updated firestore.rules in Firebase Console."
+            : error?.message || "Could not load discoverable Spaces right now."
+        );
+      }
+    );
+  }, [user?.uid, discoverRetryKey]);
+
+  // Check whether our current Space is listed publicly.
+  const currentListing = space?.id
+    ? discoverableSpaces.find((item) => item.id === space.id) || null
+    : null;
+
+  useEffect(() => {
+    setIsDiscoverable(Boolean(currentListing));
+    if (!descriptionTouched) {
+      setDiscoverDescription(currentListing?.description || "");
+    }
+  }, [currentListing, descriptionTouched]);
+
+  // Reset draft description when switching Spaces.
+  useEffect(() => {
+    setDescriptionTouched(false);
+  }, [space?.id]);
+
+  // Search Spaces by name or optional description.
+  const searchQuery = spaceSearch.trim().toLowerCase();
+  const filteredDiscoverableSpaces = discoverableSpaces.filter((item) => {
+    if (!searchQuery) return true;
+    const nameMatch = (item.name || "Our Space")
+      .toLowerCase()
+      .includes(searchQuery);
+    const descMatch = (item.description || "")
+      .toLowerCase()
+      .includes(searchQuery);
+    return nameMatch || descMatch;
+  });
 
   async function update(patch) {
     const previous = settings;
@@ -48,10 +139,7 @@ export default function Settings({ ctx }) {
       await setUserSettings(user.uid, next);
       setStatus("Saved ♥");
 
-      window.setTimeout(() => {
-        setStatus("");
-      }, 1800);
-
+      window.setTimeout(() => setStatus(""), 1800);
       return true;
     } catch (error) {
       console.error("Settings save failed:", error);
@@ -69,12 +157,9 @@ export default function Settings({ ctx }) {
 
     try {
       await enablePushNotifications();
-
       const saved = await update({ notifications: true });
 
-      if (saved) {
-        setStatus("Notifications enabled ♥");
-      }
+      if (saved) setStatus("Notifications enabled ♥");
     } catch (error) {
       console.error("Notification setup failed:", error);
       setStatus(error?.message || "Could not enable notifications.");
@@ -127,15 +212,11 @@ export default function Settings({ ctx }) {
         email
       );
 
-      const link = `${window.location.origin}/join?invite=${encodeURIComponent(
-        inviteId
-      )}`;
+      const link = `${window.location.origin}/join?invite=${encodeURIComponent(inviteId)}`;
 
       setInviteLink(link);
       setInviteEmail("");
-      setInviteStatus(
-        "Invite created ♥ Copy the link or send it on WhatsApp."
-      );
+      setInviteStatus("Invite created ♥ Copy the link or share it.");
     } catch (error) {
       console.error("Invite creation failed:", error);
       setInviteStatus(error?.message || "Couldn't send the invite.");
@@ -150,10 +231,7 @@ export default function Settings({ ctx }) {
     try {
       await navigator.clipboard.writeText(inviteLink);
       setCopyStatus("Copied!");
-
-      window.setTimeout(() => {
-        setCopyStatus("");
-      }, 1600);
+      window.setTimeout(() => setCopyStatus(""), 1600);
     } catch (error) {
       console.error("Copy failed:", error);
       setCopyStatus("Copy failed — select the link manually.");
@@ -172,140 +250,668 @@ export default function Settings({ ctx }) {
     );
   }
 
+  async function handleLeaveSpace() {
+    if (!user?.uid || spaceBusy) return;
+
+    setSpaceBusy(true);
+    setSpaceStatus("Disconnecting your Space…");
+
+    try {
+      await leaveSpace(user.uid);
+      setShowLeaveConfirm(false);
+      setShowRejoin(true);
+      setSpaceStatus("Space disconnected. Your shared data is safe ♥");
+    } catch (error) {
+      console.error("Leave Space failed:", error);
+      setSpaceStatus(error?.message || "Couldn't disconnect Space.");
+    } finally {
+      setSpaceBusy(false);
+    }
+  }
+
+  async function handleRejoinSpace() {
+    if (!user?.uid || spaceBusy) return;
+
+    setSpaceBusy(true);
+    setSpaceStatus("Reconnecting to your saved Space…");
+
+    try {
+      await rejoinSavedSpace(user.uid);
+      setShowRejoin(false);
+      setSpaceStatus("You're connected again ♥");
+    } catch (error) {
+      console.error("Rejoin Space failed:", error);
+      setSpaceStatus(error?.message || "Couldn't reconnect to Space.");
+    } finally {
+      setSpaceBusy(false);
+    }
+  }
+
+  // OWNER: make current Space discoverable or private.
+  async function handleDiscoverabilityToggle() {
+    if (!space?.id || !user?.uid || discoverBusy) return;
+
+    if (space.createdBy !== user.uid) {
+      setOwnerDiscoverStatus({
+        text: "Only the Space owner can change this setting.",
+        type: "error",
+      });
+      return;
+    }
+
+    const nextValue = !isDiscoverable;
+
+    setDiscoverBusy(true);
+    setOwnerDiscoverStatus({
+      text: nextValue ? "Publishing Space…" : "Making Space private…",
+      type: "",
+    });
+
+    try {
+      await setSpaceDiscoverable(space.id, user.uid, nextValue, {
+        description: discoverDescription,
+      });
+
+      setIsDiscoverable(nextValue);
+      setDescriptionTouched(false);
+      setOwnerDiscoverStatus({
+        text: nextValue
+          ? "Your Space is now discoverable ♥"
+          : "Your Space is private again.",
+        type: "success",
+      });
+    } catch (error) {
+      console.error("Discoverability update failed:", error);
+      setOwnerDiscoverStatus({
+        text:
+          error?.code === "permission-denied"
+            ? "Permission denied while updating discovery settings. Make sure the latest firestore.rules are published."
+            : error?.message || "Could not update discovery setting.",
+        type: "error",
+      });
+    } finally {
+      setDiscoverBusy(false);
+    }
+  }
+
+  // OWNER: update the optional short description for a published Space.
+  async function handleSaveDiscoverDescription() {
+    if (!space?.id || !user?.uid || discoverBusy || !isDiscoverable) return;
+
+    if (space.createdBy !== user.uid) {
+      setOwnerDiscoverStatus({
+        text: "Only the Space owner can update the public description.",
+        type: "error",
+      });
+      return;
+    }
+
+    setDiscoverBusy(true);
+    setOwnerDiscoverStatus({ text: "Saving description…", type: "" });
+
+    try {
+      await setSpaceDiscoverable(space.id, user.uid, true, {
+        description: discoverDescription,
+      });
+      setDescriptionTouched(false);
+      setOwnerDiscoverStatus({
+        text: "Public description updated ♥",
+        type: "success",
+      });
+    } catch (error) {
+      console.error("Discover description update failed:", error);
+      setOwnerDiscoverStatus({
+        text: error?.message || "Could not save description.",
+        type: "error",
+      });
+    } finally {
+      setDiscoverBusy(false);
+    }
+  }
+
+  // JOIN: connect to a Space from the public directory.
+  async function handleJoinDiscoverableSpace(item) {
+    if (!item?.id || !user?.uid || joinBusyId) return;
+
+    if (profile?.spaceId) {
+      setDiscoverStatus({
+        text: "Disconnect from your current Space before joining another one.",
+        type: "error",
+      });
+      return;
+    }
+
+    const isSaved = profile?.savedSpaceId === item.id;
+    const confirmed = window.confirm(
+      isSaved
+        ? `Reconnect to "${item.name || "Our Space"}"?`
+        : `Join "${item.name || "Our Space"}"? Your current saved Space shortcut may be replaced, but its shared data will not be deleted.`
+    );
+
+    if (!confirmed) return;
+
+    setJoinBusyId(item.id);
+    setDiscoverStatus({
+      text: isSaved ? "Reconnecting to Space…" : "Joining Space…",
+      type: "",
+    });
+
+    try {
+      // Restore previous membership instead of adding the same UID again.
+      if (isSaved) {
+        await rejoinSavedSpace(user.uid);
+      } else {
+        await joinDiscoverableSpace(
+          item.id,
+          user.uid,
+          user.email,
+          profile?.displayName ||
+            user.displayName ||
+            user.email?.split("@")[0] ||
+            "You"
+        );
+      }
+
+      setDiscoverStatus({
+        text: "You're connected to this Space ♥",
+        type: "success",
+      });
+    } catch (error) {
+      console.error("Join discoverable Space failed:", error);
+      setDiscoverStatus({
+        text: error?.message || "Couldn't join this Space.",
+        type: "error",
+      });
+    } finally {
+      setJoinBusyId("");
+    }
+  }
+
+  async function handleLogout() {
+    await signOutUser();
+  }
+
   return (
     <div className="page-container settings-page">
+      {/* HEADER */}
       <motion.div
+        className="settings-header"
         initial={{ opacity: 0, y: 18 }}
         animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.5 }}
       >
-        <p className="eyebrow">your preferences</p>
+        <p className="eyebrow">PERSONAL CONTROL CENTER</p>
         <h1 className="editorial-heading">
-          Settings & <em>comfort</em>
+          Settings <em>& comfort.</em>
         </h1>
         <p className="settings-sub">
-          Choose how your little world behaves on this device.
+          A little space to make everything feel right.
         </p>
       </motion.div>
 
       <div className="settings-grid">
-        {/* SPACE INVITATION */}
+        {/* SHARED SPACE */}
         <GlassCard
           accent="shared"
           className="settings-card space-share-card"
         >
-          <p className="eyebrow">our space</p>
-          <h2>Share your little world</h2>
-          <p>
-            Invite Him to this Space. Once he accepts, you'll both see the
-            shared parts of your world in real time.
+          <div className="settings-card-top">
+            <div>
+              <p className="eyebrow">YOUR SHARED WORLD</p>
+              <h2>Our Space</h2>
+            </div>
+            <span className="settings-icon">♡</span>
+          </div>
+
+          <p className="settings-description">
+            Your private little corner together. Manage your connection
+            whenever you need.
           </p>
 
-          {partner ? (
-            <div className="space-connected-box">
-              <span className="space-connected-dot" />
-              <div>
-                <strong>Connected</strong>
-                <small>
-                  {partner.displayName || partner.email} is already in this
-                  Space.
-                </small>
+          {space ? (
+            <div className="connected-space-panel">
+              <div className="connected-space-heading">
+                <div className="space-avatar">♡</div>
+
+                <div className="connected-space-info">
+                  <span className="connection-label">
+                    <i className="space-connected-dot" />
+                    CONNECTED
+                  </span>
+
+                  <h3>{space.name || "Our Space"}</h3>
+
+                  <p>
+                    {partner
+                      ? `${partner.displayName || partner.email} is in your Space`
+                      : "Your personal shared Space"}
+                  </p>
+                </div>
               </div>
-            </div>
-          ) : (
-            <form onSubmit={handleInvite} className="invite-form">
-              <label htmlFor="invite-email">Their email address</label>
 
-              <input
-                id="invite-email"
-                type="email"
-                value={inviteEmail}
-                onChange={(event) => {
-                  setInviteEmail(event.target.value);
+              <div className="space-details">
+                <div>
+                  <span>SPACE STATUS</span>
+                  <strong>Active</strong>
+                </div>
 
-                  if (inviteStatus) {
-                    setInviteStatus("");
-                  }
-                }}
-                placeholder="him@example.com"
-                autoComplete="email"
-                disabled={inviteBusy}
-                required
-              />
+                <div>
+                  <span>YOUR PARTNER</span>
+                  <strong>
+                    {partner
+                      ? partner.displayName || partner.email
+                      : "Not connected yet"}
+                  </strong>
+                </div>
+              </div>
 
-              <button
-                type="submit"
-                className="auth-submit invite-submit"
-                disabled={inviteBusy}
-              >
-                {inviteBusy ? "Sending…" : "Send Invite ♥"}
-              </button>
+              {/* DISCOVERY VISIBILITY STATUS & OWNER CONTROL */}
+              <div className="discover-visibility-box">
+                <div className="discover-visibility-row">
+                  <div>
+                    <div className="discover-visibility-heading">
+                      <strong>Show in Discover Spaces</strong>
+                      <span
+                        className={`visibility-badge ${
+                          isDiscoverable ? "is-public" : "is-private"
+                        }`}
+                      >
+                        {isDiscoverable ? "Discoverable" : "Private"}
+                      </span>
+                    </div>
+                    <small>
+                      {space.createdBy === user.uid
+                        ? isDiscoverable
+                          ? "Other signed-in users can find this Space by name."
+                          : "Your Space stays private until you enable this."
+                        : isDiscoverable
+                          ? "This Space is currently listed in Discover Spaces. Only the owner can change visibility."
+                          : "This Space is private. Only the owner can enable discovery."}
+                    </small>
+                  </div>
 
-              {inviteStatus && (
-                <p className="invite-status" role="status">
-                  {inviteStatus}
+                  {space.createdBy === user.uid && (
+                    <button
+                      type="button"
+                      className={`toggle ${isDiscoverable ? "on" : ""}`}
+                      onClick={handleDiscoverabilityToggle}
+                      disabled={discoverBusy}
+                      aria-label="Toggle Space discovery"
+                      aria-pressed={isDiscoverable}
+                    >
+                      <span />
+                    </button>
+                  )}
+                </div>
+
+                {space.createdBy === user.uid && (
+                  <div className="discover-description-editor">
+                    <label htmlFor="discover-description">
+                      Public description (optional)
+                    </label>
+                    <input
+                      id="discover-description"
+                      type="text"
+                      maxLength={160}
+                      value={discoverDescription}
+                      onChange={(event) => {
+                        setDiscoverDescription(event.target.value);
+                        setDescriptionTouched(true);
+                        setOwnerDiscoverStatus({ text: "", type: "" });
+                      }}
+                      placeholder="A short note shown in Discover Spaces…"
+                      disabled={discoverBusy}
+                    />
+                    {isDiscoverable && descriptionTouched && (
+                      <button
+                        type="button"
+                        className="discover-save-desc-btn"
+                        onClick={handleSaveDiscoverDescription}
+                        disabled={discoverBusy}
+                      >
+                        {discoverBusy ? "Saving…" : "Save description"}
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {ownerDiscoverStatus.text && (
+                <p
+                  className={`discover-status ${
+                    ownerDiscoverStatus.type ? `is-${ownerDiscoverStatus.type}` : ""
+                  }`}
+                  role={ownerDiscoverStatus.type === "error" ? "alert" : "status"}
+                >
+                  {ownerDiscoverStatus.text}
                 </p>
               )}
 
-              {inviteLink && (
-                <div className="invite-link-box">
-                  <label htmlFor="invite-link">
-                    Your private invite link
-                  </label>
+              {partner ? (
+                <div className="partner-connected-note">
+                  <span>♥</span>
+                  <p>
+                    Your shared world is connected. Memories, tasks and
+                    other shared features stay together.
+                  </p>
+                </div>
+              ) : (
+                <form onSubmit={handleInvite} className="invite-form">
+                  <label htmlFor="invite-email">Invite your person</label>
 
-                  <div className="invite-link-row">
-                    <input
-                      id="invite-link"
-                      value={inviteLink}
-                      readOnly
-                      onFocus={(event) => event.target.select()}
-                    />
-
-                    <button
-                      type="button"
-                      className="invite-copy-btn"
-                      onClick={copyInviteLink}
-                    >
-                      {copyStatus || "Copy Link"}
-                    </button>
-                  </div>
+                  <input
+                    id="invite-email"
+                    type="email"
+                    value={inviteEmail}
+                    onChange={(event) => {
+                      setInviteEmail(event.target.value);
+                      setInviteStatus("");
+                    }}
+                    placeholder="their@email.com"
+                    autoComplete="email"
+                    disabled={inviteBusy}
+                    required
+                  />
 
                   <button
-                    type="button"
-                    className="whatsapp-btn"
-                    onClick={shareOnWhatsApp}
+                    type="submit"
+                    className="auth-submit invite-submit"
+                    disabled={inviteBusy}
                   >
-                    Send via WhatsApp ↗
+                    {inviteBusy ? "Creating invite…" : "Send Invite ♥"}
                   </button>
 
-                  <small className="invite-link-hint">
-                    Send this link to Him. He can open it, sign in with the
-                    invited email, then join your Space.
-                  </small>
-                </div>
+                  {inviteStatus && (
+                    <p className="invite-status" role="status">
+                      {inviteStatus}
+                    </p>
+                  )}
+
+                  {inviteLink && (
+                    <div className="invite-link-box">
+                      <label htmlFor="invite-link">
+                        PRIVATE INVITE LINK
+                      </label>
+
+                      <div className="invite-link-row">
+                        <input
+                          id="invite-link"
+                          value={inviteLink}
+                          readOnly
+                          onFocus={(event) => event.target.select()}
+                        />
+
+                        <button
+                          type="button"
+                          className="invite-copy-btn"
+                          onClick={copyInviteLink}
+                        >
+                          {copyStatus || "Copy"}
+                        </button>
+                      </div>
+
+                      <button
+                        type="button"
+                        className="whatsapp-btn"
+                        onClick={shareOnWhatsApp}
+                      >
+                        Share on WhatsApp ↗
+                      </button>
+                    </div>
+                  )}
+                </form>
               )}
-            </form>
+
+              <button
+                type="button"
+                className="leave-space-btn"
+                onClick={() => setShowLeaveConfirm(true)}
+                disabled={spaceBusy}
+              >
+                Disconnect from this Space
+              </button>
+            </div>
+          ) : (
+            <div className="disconnected-space-panel">
+              <div className="disconnected-symbol">♡</div>
+
+              <span className="connection-label offline">
+                {profile?.spaceId && spaceError ? "ACCESS UNAVAILABLE" : "NOT CONNECTED"}
+              </span>
+
+              <h3>
+                {profile?.spaceId && spaceError
+                  ? "Space access issue"
+                  : "Your Space is waiting"}
+              </h3>
+
+              <p>
+                {profile?.spaceId && spaceError
+                  ? spaceError.message
+                  : showRejoin
+                    ? "Your previous Space is saved. You can reconnect whenever you want."
+                    : "You are not connected to a shared Space right now."}
+              </p>
+
+              {profile?.spaceId && spaceError ? (
+                <button
+                  type="button"
+                  className="leave-space-btn"
+                  onClick={handleLeaveSpace}
+                  disabled={spaceBusy}
+                >
+                  {spaceBusy
+                    ? "Disconnecting…"
+                    : "Disconnect from unavailable Space"}
+                </button>
+              ) : showRejoin ? (
+                <button
+                  type="button"
+                  className="rejoin-space-btn"
+                  onClick={handleRejoinSpace}
+                  disabled={spaceBusy}
+                >
+                  {spaceBusy
+                    ? "Reconnecting…"
+                    : "Rejoin My Saved Space ♥"}
+                </button>
+              ) : (
+                <p className="space-empty-hint">
+                  Create or join a Space to start sharing your little world.
+                </p>
+              )}
+            </div>
+          )}
+
+          {spaceStatus && (
+            <p
+              className="space-status"
+              role="status"
+              aria-live="polite"
+            >
+              {spaceStatus}
+            </p>
           )}
 
           <div className="invite-note">
-            <span>🔗</span>
+            <span>🔒</span>
             <span>
-              He needs to sign in with the <strong>same email</strong> you
-              invite. The invitation will then appear automatically.
+              Leaving or logging out does not delete your shared memories
+              or Space data.
             </span>
           </div>
         </GlassCard>
 
+        {/* DISCOVER SPACES */}
+        <GlassCard
+          accent="shared"
+          className="settings-card discover-spaces-card"
+        >
+          <div className="settings-card-top">
+            <div>
+              <p className="eyebrow">FIND YOUR SPACE</p>
+              <h2>Discover Spaces</h2>
+            </div>
+
+            <span className="settings-icon">⌕</span>
+          </div>
+
+          <p className="settings-description">
+            Explore Spaces that their owners have chosen to make discoverable.
+          </p>
+
+          <input
+            className="space-search-input"
+            type="search"
+            value={spaceSearch}
+            onChange={(event) => setSpaceSearch(event.target.value)}
+            placeholder="Search Spaces by name…"
+            aria-label="Search discoverable Spaces"
+          />
+
+          {discoverLoading ? (
+            <div className="discover-empty-state discover-loading-state" role="status">
+              <span>♡</span>
+              <strong>Loading discoverable Spaces…</strong>
+              <p>Checking public Spaces shared by their owners.</p>
+            </div>
+          ) : discoverError ? (
+            <div className="discover-empty-state discover-error-state" role="alert">
+              <span>!</span>
+              <strong>Could not load Discover Spaces</strong>
+              <p>{discoverError}</p>
+              <button
+                type="button"
+                className="discover-retry-btn"
+                onClick={() => setDiscoverRetryKey((value) => value + 1)}
+              >
+                Try again
+              </button>
+            </div>
+          ) : filteredDiscoverableSpaces.length > 0 ? (
+            <div className="discover-space-list">
+              {filteredDiscoverableSpaces.map((item) => {
+                const isCurrent = profile?.spaceId === item.id;
+
+                const isSaved =
+                  profile?.savedSpaceId === item.id &&
+                  !profile?.spaceId;
+
+                const memberCount = Number(item.memberCount || 1);
+                const isFull = memberCount >= 2;
+
+                const cannotJoin =
+                  Boolean(profile?.spaceId) ||
+                  isCurrent ||
+                  (isFull && !isSaved);
+
+                return (
+                  <div
+                    className="discover-space-item"
+                    key={item.id}
+                  >
+                    <div className="discover-space-avatar">♡</div>
+
+                    <div className="discover-space-copy">
+                      <strong>{item.name || "Our Space"}</strong>
+
+                      {item.description && (
+                        <p className="discover-space-desc">
+                          {item.description}
+                        </p>
+                      )}
+
+                      <small>
+                        {memberCount}/2 members
+                        {isCurrent
+                          ? " · Your current Space"
+                          : isSaved
+                            ? " · Previously yours"
+                            : isFull
+                              ? " · Full"
+                              : " · Discoverable"}
+                      </small>
+                    </div>
+
+                    <button
+                      type="button"
+                      className="discover-join-btn"
+                      onClick={() =>
+                        handleJoinDiscoverableSpace(item)
+                      }
+                      disabled={
+                        cannotJoin || joinBusyId === item.id
+                      }
+                    >
+                      {joinBusyId === item.id
+                        ? isSaved
+                          ? "Rejoining…"
+                          : "Joining…"
+                        : isCurrent
+                          ? "Connected"
+                          : isSaved
+                            ? "Rejoin"
+                            : isFull
+                              ? "Full"
+                              : profile?.spaceId
+                                ? "Disconnect first"
+                                : "Join"}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="discover-empty-state">
+              <span>♡</span>
+
+              <strong>
+                {spaceSearch.trim()
+                  ? "No matching Spaces"
+                  : "No discoverable Spaces yet"}
+              </strong>
+
+              <p>
+                {spaceSearch.trim()
+                  ? "Try another Space name."
+                  : "When a Space owner enables discovery, it will appear here."}
+              </p>
+            </div>
+          )}
+
+          {discoverStatus.text && (
+            <p
+              className={`discover-status ${
+                discoverStatus.type ? `is-${discoverStatus.type}` : ""
+              }`}
+              role={discoverStatus.type === "error" ? "alert" : "status"}
+            >
+              {discoverStatus.text}
+            </p>
+          )}
+
+          <p className="discover-privacy-note">
+            🔒 Only the Space name, optional description, and member count are shown publicly.
+            Private content stays private.
+          </p>
+        </GlassCard>
+
         {/* NOTIFICATIONS */}
         <GlassCard accent="shared" className="settings-card">
-          <p className="eyebrow">notifications</p>
-          <h2>Stay connected</h2>
+          <div className="settings-card-top">
+            <div>
+              <p className="eyebrow">YOUR ALERTS</p>
+              <h2>Stay connected</h2>
+            </div>
+
+            <span className="settings-icon">⌁</span>
+          </div>
 
           <div className="setting-row">
             <div>
               <strong>Browser notifications</strong>
               <small>
-                Enable alerts on this device for supported connection and
-                partner activity.
+                Alerts for supported connection and partner activity.
               </small>
             </div>
 
@@ -318,28 +924,18 @@ export default function Settings({ ctx }) {
                   : enableNotifications()
               }
               disabled={notificationBusy}
-              aria-label={
-                settings.notifications
-                  ? "Disable browser notifications"
-                  : "Enable browser notifications"
-              }
+              aria-label="Toggle browser notifications"
               aria-pressed={Boolean(settings.notifications)}
             >
               <span />
             </button>
           </div>
 
-          {notificationBusy && (
-            <p className="settings-status" role="status">
-              Registering this device…
-            </p>
-          )}
-
           <div className="setting-row">
             <div>
               <strong>Daily reminder</strong>
               <small>
-                A gentle reminder at your chosen time while this app is open.
+                A gentle reminder for your daily check-in.
               </small>
             </div>
 
@@ -373,7 +969,7 @@ export default function Settings({ ctx }) {
             <div>
               <strong>Soft sounds</strong>
               <small>
-                Allow subtle notification sounds for supported interactions.
+                Subtle sounds for supported interactions.
               </small>
             </div>
 
@@ -381,9 +977,7 @@ export default function Settings({ ctx }) {
               type="button"
               className={`toggle ${settings.sounds ? "on" : ""}`}
               onClick={() =>
-                update({
-                  sounds: !settings.sounds,
-                })
+                update({ sounds: !settings.sounds })
               }
               aria-label="Toggle sounds"
               aria-pressed={Boolean(settings.sounds)}
@@ -392,47 +986,143 @@ export default function Settings({ ctx }) {
             </button>
           </div>
 
-          {status && (
-            <p className="settings-status" role="status" aria-live="polite">
-              {status}
+          {(status || notificationBusy) && (
+            <p
+              className="settings-status"
+              role="status"
+              aria-live="polite"
+            >
+              {notificationBusy
+                ? "Registering this device…"
+                : status}
             </p>
           )}
         </GlassCard>
 
         {/* PRIVACY */}
         <GlassCard accent="samiha" className="settings-card">
-          <p className="eyebrow">privacy</p>
-          <h2>Your private data</h2>
-          <p>
-            Diary, period tracker, workout tracker and private moods are stored
-            under your authenticated account. They are not part of the shared
-            Space.
+          <div className="settings-card-top">
+            <div>
+              <p className="eyebrow">YOUR BOUNDARIES</p>
+              <h2>Private by nature</h2>
+            </div>
+
+            <span className="settings-icon">⌑</span>
+          </div>
+
+          <p className="settings-description">
+            Your personal information stays under your authenticated
+            account, separate from the shared Space.
           </p>
 
           <div className="privacy-pills">
             <span>🔒 Private diary</span>
             <span>🌸 Private cycle</span>
             <span>🏋️ Private workouts</span>
+            <span>♡ Private moods</span>
           </div>
         </GlassCard>
 
         {/* ACCOUNT */}
-        <GlassCard accent="him" className="settings-card account-card">
-          <p className="eyebrow">account</p>
-          <h2>
-            {profile?.displayName || user.email?.split("@")[0]}
-          </h2>
-          <p>{user.email}</p>
+        <GlassCard
+          accent="him"
+          className="settings-card account-card"
+        >
+          <div className="settings-card-top">
+            <div>
+              <p className="eyebrow">YOUR ACCOUNT</p>
+              <h2>Account details</h2>
+            </div>
+
+            <span className="settings-icon">◉</span>
+          </div>
+
+          <div className="account-identity">
+            <div className="account-avatar">
+              {(profile?.displayName || user.email || "U")
+                .charAt(0)
+                .toUpperCase()}
+            </div>
+
+            <div>
+              <strong>
+                {profile?.displayName ||
+                  user.email?.split("@")[0]}
+              </strong>
+              <small>{user.email}</small>
+            </div>
+          </div>
 
           <button
             type="button"
             className="signout-btn"
-            onClick={signOutUser}
+            onClick={handleLogout}
           >
-            Log out
+            Log out of this account <span>↗</span>
           </button>
+
+          <p className="logout-hint">
+            Your account and saved Space membership will remain safe.
+          </p>
         </GlassCard>
       </div>
+
+      {/* LEAVE CONFIRMATION */}
+      <AnimatePresence>
+        {showLeaveConfirm && (
+          <motion.div
+            className="space-confirm-overlay"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => {
+              if (!spaceBusy) {
+                setShowLeaveConfirm(false);
+              }
+            }}
+          >
+            <motion.div
+              className="space-confirm-modal"
+              initial={{ opacity: 0, y: 18, scale: 0.97 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 12, scale: 0.97 }}
+              onClick={(event) => event.stopPropagation()}
+            >
+              <span className="confirm-heart">♡</span>
+
+              <p className="eyebrow">YOUR SHARED WORLD</p>
+
+              <h2>Disconnect from this Space?</h2>
+
+              <p>
+                You will temporarily disconnect, but your membership and
+                shared memories will remain saved. You can rejoin later
+                without an invitation.
+              </p>
+
+              <button
+                type="button"
+                className="confirm-leave-btn"
+                onClick={handleLeaveSpace}
+                disabled={spaceBusy}
+              >
+                {spaceBusy
+                  ? "Disconnecting…"
+                  : "Yes, disconnect"}
+              </button>
+
+              <button
+                type="button"
+                className="confirm-cancel-btn"
+                onClick={() => setShowLeaveConfirm(false)}
+                disabled={spaceBusy}
+              >
+                Stay connected
+              </button>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

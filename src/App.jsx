@@ -78,6 +78,7 @@ export default function App() {
     space,
     partner,
     loading: spaceLoading,
+    error: spaceError,
   } = useSpace(user ? user.uid : null);
 
   const location = useLocation();
@@ -278,6 +279,7 @@ React.useEffect(() => {
     spaceId,
     space,
     partner,
+    spaceError,
   };
 
   /* =========================================================================
@@ -318,9 +320,9 @@ React.useEffect(() => {
       />
 
       <NotificationBell
-  spaceId={spaceId}
-  uid={user.uid}
-/>
+        spaceId={space?.id || null}
+        uid={user.uid}
+      />
 
       <AnimatePresence mode="wait">
         <Routes

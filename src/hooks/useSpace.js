@@ -4,40 +4,87 @@ import { listenToSpace, otherMembers } from "../services/space";
 
 /**
  * Resolves the authenticated user's current Space from their live user
- * profile. This is intentionally realtime so accepting an invite immediately
- * updates the app's active space without requiring a refresh.
+ * profile. Only subscribes to /spaces/{spaceId} when spaceId changes so
+ * unrelated profile updates do not tear down the Space listener.
  */
 export function useSpace(uid) {
   const [spaceId, setSpaceId] = useState(undefined); // undefined = loading, null = none
-  const [space, setSpace] = useState(null);
+  const [space, setSpace] = useState(undefined); // undefined = loading, null = none/unavailable
+  const [spaceError, setSpaceError] = useState(null);
 
   useEffect(() => {
     if (!uid) {
       setSpaceId(null);
       setSpace(null);
+      setSpaceError(null);
       return undefined;
     }
 
     let unsubscribeSpace = null;
+    let activeSpaceId = undefined;
 
-    const unsubscribeUser = listenUserDoc(uid, (profile) => {
-      const nextSpaceId = profile?.spaceId || null;
-      setSpaceId(nextSpaceId);
+    const unsubscribeUser = listenUserDoc(
+      uid,
+      (profile) => {
+        const nextSpaceId = profile?.spaceId || null;
 
-      if (unsubscribeSpace) {
-        unsubscribeSpace();
-        unsubscribeSpace = null;
-      }
+        if (nextSpaceId === activeSpaceId) {
+          return;
+        }
 
-      if (!nextSpaceId) {
+        activeSpaceId = nextSpaceId;
+        setSpaceId(nextSpaceId);
+        setSpaceError(null);
+
+        if (unsubscribeSpace) {
+          unsubscribeSpace();
+          unsubscribeSpace = null;
+        }
+
+        if (!nextSpaceId) {
+          setSpace(null);
+          return;
+        }
+
+        setSpace(undefined);
+
+        unsubscribeSpace = listenToSpace(
+          nextSpaceId,
+          (nextSpace) => {
+            if (activeSpaceId !== nextSpaceId) return;
+            setSpace(nextSpace);
+            setSpaceError(
+              nextSpace
+                ? null
+                : {
+                    code: "not-found",
+                    message:
+                      "Your active Space could not be found. You can disconnect below and reconnect or join another Space.",
+                  }
+            );
+          },
+          (error) => {
+            if (activeSpaceId !== nextSpaceId) return;
+            setSpace(null);
+            setSpaceError({
+              code: error?.code || "unknown",
+              message:
+                error?.code === "permission-denied"
+                  ? "Your account does not currently have access to this Space (missing from memberUids or Space unavailable)."
+                  : error?.message || "Could not load your active Space.",
+            });
+          }
+        );
+      },
+      (error) => {
+        setSpaceId(null);
         setSpace(null);
-        return;
+        setSpaceError({
+          code: error?.code || "unknown",
+          message: error?.message || "Could not load your user profile.",
+        });
       }
-
-      unsubscribeSpace = listenToSpace(nextSpaceId, (nextSpace) => {
-        setSpace(nextSpace);
-      });
-    });
+    );
 
     return () => {
       if (unsubscribeSpace) unsubscribeSpace();
@@ -49,8 +96,9 @@ export function useSpace(uid) {
 
   return {
     spaceId,
-    space,
+    space: space || null,
     partner,
-    loading: spaceId === undefined
+    loading: spaceId === undefined || (Boolean(spaceId) && space === undefined),
+    error: spaceError,
   };
 }

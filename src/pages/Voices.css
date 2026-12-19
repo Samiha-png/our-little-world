@@ -1004,3 +1004,71 @@
     transition-duration: 0.01ms !important;
   }
 }
+
+
+/* ----------------------- audio file upload ----------------------- */
+.voices-upload-area {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 10px 14px;
+  margin-top: 18px;
+  padding-top: 17px;
+  border-top: 1px solid rgba(255, 255, 255, 0.09);
+}
+
+.voices-file-input {
+  display: none;
+}
+
+.voices-upload-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  min-height: 42px;
+  padding: 10px 17px;
+  border: 1px solid rgba(239, 143, 173, 0.42);
+  border-radius: 999px;
+  background: rgba(190, 91, 127, 0.13);
+  color: var(--text-primary, #f8eaf0);
+  font: inherit;
+  font-size: 0.88rem;
+  font-weight: 650;
+  cursor: pointer;
+  transition: background 180ms ease, border-color 180ms ease, transform 180ms ease;
+}
+
+.voices-upload-button span {
+  font-size: 1.15rem;
+  line-height: 1;
+}
+
+.voices-upload-button:hover:not(:disabled) {
+  background: rgba(190, 91, 127, 0.24);
+  border-color: rgba(239, 143, 173, 0.72);
+  transform: translateY(-1px);
+}
+
+.voices-upload-button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.voices-upload-hint {
+  color: var(--text-muted, rgba(255, 255, 255, 0.58));
+  font-size: 0.76rem;
+  text-align: center;
+}
+
+@media (max-width: 560px) {
+  .voices-upload-area {
+    flex-direction: column;
+    gap: 9px;
+  }
+
+  .voices-upload-button {
+    width: 100%;
+  }
+}
