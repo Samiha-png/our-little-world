@@ -3,6 +3,8 @@
    Pure helpers for folder inspection, duplicate detection, client-side
    image compression, and Cloudinary delivery transformations.
    No React hooks and no Firebase calls in this file.
+
+   NOW SUPPORTS VIDEOS TOO (MP4, WEBM, MOV, M4V, OGV, 3GP).
    ========================================================================= */
 
 export const SUPPORTED_IMAGE_EXTENSIONS = [
@@ -23,6 +25,24 @@ export const SUPPORTED_IMAGE_MIME_TYPES = [
   "image/heif",
 ];
 
+export const SUPPORTED_VIDEO_EXTENSIONS = [
+  "mp4",
+  "webm",
+  "mov",
+  "m4v",
+  "ogv",
+  "3gp",
+];
+
+export const SUPPORTED_VIDEO_MIME_TYPES = [
+  "video/mp4",
+  "video/webm",
+  "video/quicktime",
+  "video/x-m4v",
+  "video/ogg",
+  "video/3gpp",
+];
+
 const AUDIO_EXTENSIONS = [
   "mp3",
   "wav",
@@ -40,6 +60,10 @@ export const COMPRESSION_THRESHOLD_BYTES = 350 * 1024; // Skip re-encoding tiny 
 export const MAX_IMAGE_DIMENSION = 2048;
 export const DEFAULT_JPEG_QUALITY = 0.82;
 
+/* Video limits */
+export const MAX_RAW_VIDEO_BYTES = 100 * 1024 * 1024; // 100 MB
+export const MAX_UPLOAD_VIDEO_BYTES = 100 * 1024 * 1024; // 100 MB
+
 export const EXAMPLE_ALBUMS = [
   { name: "Our Pictures", description: "Us, just as we are." },
   { name: "Special Days", description: "Milestones we want to keep forever." },
@@ -55,6 +79,10 @@ export function getFileExtension(filename = "") {
   if (lastDot === -1 || lastDot === clean.length - 1) return "";
   return clean.slice(lastDot + 1);
 }
+
+/* ------------------------------------------------------------------ */
+/*  IMAGE FILE DETECTION                                               */
+/* ------------------------------------------------------------------ */
 
 export function isSupportedImageFile(file) {
   if (!file) return false;
@@ -83,10 +111,37 @@ export function isHeicFile(file) {
   );
 }
 
+/* ------------------------------------------------------------------ */
+/*  VIDEO FILE DETECTION                                               */
+/* ------------------------------------------------------------------ */
+
+export function isSupportedVideoFile(file) {
+  if (!file) return false;
+  const mime = String(file.type || "").toLowerCase();
+  const ext = getFileExtension(file.name);
+  return (
+    mime.startsWith("video/") ||
+    SUPPORTED_VIDEO_MIME_TYPES.includes(mime) ||
+    SUPPORTED_VIDEO_EXTENSIONS.includes(ext)
+  );
+}
+
+/** Alias for readability in components. */
+export function isVideoFile(file) {
+  return isSupportedVideoFile(file);
+}
+
+/* ------------------------------------------------------------------ */
+/*  AUDIO FILE DETECTION                                               */
+/* ------------------------------------------------------------------ */
+
 export function isAudioFile(file) {
   if (!file) return false;
   const mime = String(file.type || "").toLowerCase();
   const ext = getFileExtension(file.name);
+  if (mime.startsWith("video/") || SUPPORTED_VIDEO_EXTENSIONS.includes(ext)) {
+    return false;
+  }
   return mime.startsWith("audio/") || AUDIO_EXTENSIONS.includes(ext);
 }
 
@@ -193,11 +248,11 @@ export function formatFileSize(bytes = 0) {
 
 /**
  * Splits a FileList from <input type="file" /> or webkitdirectory into:
- * - accepted: image items ready for the upload queue
+ * - accepted: image OR video items ready for the upload queue
  * - unsupported: files rejected because format isn't supported
  * - audioFiles: audio files detected inside folders (belong in Voices)
  * - duplicates: files matching an existing fingerprint or repeated in batch
- * - oversized: files exceeding MAX_RAW_IMAGE_BYTES
+ * - oversized: files exceeding their media-type limit
  * - folderPaths: unique nested folder paths detected
  */
 export function inspectSelectedFiles(fileList, existingFingerprints = new Set()) {
@@ -230,7 +285,10 @@ export function inspectSelectedFiles(fileList, existingFingerprints = new Set())
       continue;
     }
 
-    if (!isSupportedImageFile(file)) {
+    const video = isSupportedVideoFile(file);
+    const image = isSupportedImageFile(file);
+
+    if (!image && !video) {
       unsupported.push({
         name,
         relativePath: file.webkitRelativePath || name,
@@ -238,11 +296,13 @@ export function inspectSelectedFiles(fileList, existingFingerprints = new Set())
       continue;
     }
 
-    if (file.size > MAX_RAW_IMAGE_BYTES) {
+    const maxBytes = video ? MAX_RAW_VIDEO_BYTES : MAX_RAW_IMAGE_BYTES;
+    if (file.size > maxBytes) {
       oversized.push({
         name,
         size: file.size,
         relativePath: file.webkitRelativePath || name,
+        mediaType: video ? "video" : "image",
       });
       continue;
     }
@@ -265,6 +325,7 @@ export function inspectSelectedFiles(fileList, existingFingerprints = new Set())
     accepted.push({
       file,
       fingerprint,
+      mediaType: video ? "video" : "image",
       ...folderInfo,
     });
   }
@@ -282,6 +343,7 @@ export function inspectSelectedFiles(fileList, existingFingerprints = new Set())
 /**
  * Compresses large decodable images client-side using canvas before upload.
  * Falls back safely to the original file for HEIC/HEIF or unsupported codecs.
+ * Videos are NOT compressed here — they upload directly to Cloudinary.
  */
 export async function compressImageIfNeeded(
   file,
@@ -292,6 +354,11 @@ export async function compressImageIfNeeded(
   } = {}
 ) {
   if (!file) {
+    return { file, width: null, height: null, compressed: false };
+  }
+
+  // Skip non-image / video files.
+  if (isSupportedVideoFile(file)) {
     return { file, width: null, height: null, compressed: false };
   }
 
@@ -375,7 +442,6 @@ export async function compressImageIfNeeded(
       return { file, width: origWidth, height: origHeight, compressed: false };
     }
 
-    // Keep original if compression made it larger (and it didn't need resize/HEIC conversion).
     if (!needsResize && !isHeicFile(file) && blob.size >= file.size) {
       return {
         file,
@@ -398,7 +464,6 @@ export async function compressImageIfNeeded(
       compressed: true,
     };
   } catch {
-    // Graceful fallback: upload the original file if browser decoding fails.
     return { file, width: null, height: null, compressed: false };
   } finally {
     if (source && typeof source.close === "function") {
@@ -411,8 +476,13 @@ export async function compressImageIfNeeded(
   }
 }
 
+/* ------------------------------------------------------------------ */
+/*  CLOUDINARY URL TRANSFORMS                                          */
+/* ------------------------------------------------------------------ */
+
 /**
  * Generates an optimized Cloudinary delivery URL without touching stored URLs.
+ * Works for images only.
  */
 export function getCloudinaryOptimizedUrl(
   url,
@@ -423,7 +493,6 @@ export function getCloudinaryOptimizedUrl(
     return url;
   }
 
-  // Avoid double-transforming URLs that already specify transformation tokens.
   const marker = "/image/upload/";
   const idx = url.indexOf(marker);
   if (idx === -1) return url;
@@ -441,4 +510,70 @@ export function getCloudinaryOptimizedUrl(
   if (crop) transforms.push(`c_${crop}`);
 
   return `${prefix}${transforms.join(",")}/${suffix}`;
+}
+
+/** Detect whether a stored Cloudinary URL points to a video. */
+export function isVideoUrl(url = "") {
+  if (!url || typeof url !== "string") return false;
+  if (url.includes("/video/upload/")) return true;
+  return /\.(mp4|webm|mov|m4v|ogv|3gp)(\?|$)/i.test(url);
+}
+
+/**
+ * Generates an optimized Cloudinary delivery URL for videos.
+ */
+export function getCloudinaryVideoOptimizedUrl(
+  url,
+  { width = 1280, quality = "auto", format = "auto" } = {}
+) {
+  if (!url || typeof url !== "string") return "";
+  if (!url.includes("res.cloudinary.com") || !url.includes("/video/upload/")) {
+    return url;
+  }
+
+  const marker = "/video/upload/";
+  const idx = url.indexOf(marker);
+  if (idx === -1) return url;
+
+  const prefix = url.slice(0, idx + marker.length);
+  const suffix = url.slice(idx + marker.length);
+
+  if (/^(f_|q_|w_|h_|c_|so_|vc_)/.test(suffix)) {
+    return url;
+  }
+
+  const transforms = [`f_${format}`, `q_${quality}`];
+  if (width) transforms.push(`w_${width}`);
+
+  return `${prefix}${transforms.join(",")}/${suffix}`;
+}
+
+/**
+ * Builds a poster thumbnail URL for a Cloudinary video.
+ * Cloudinary can extract a frame by switching extension to .jpg
+ * (using `so_0` / `f_jpg` transforms).
+ */
+export function getCloudinaryVideoThumbUrl(url, { width = 640 } = {}) {
+  if (!url || typeof url !== "string") return "";
+  if (!url.includes("res.cloudinary.com") || !url.includes("/video/upload/")) {
+    return url;
+  }
+
+  const marker = "/video/upload/";
+  const idx = url.indexOf(marker);
+  if (idx === -1) return url;
+
+  const prefix = url.slice(0, idx + marker.length);
+  const suffix = url.slice(idx + marker.length);
+
+  // Avoid double-transforming URLs that already specify transformation tokens.
+  if (/^(f_|q_|w_|h_|c_|so_|vc_)/.test(suffix)) {
+    return url;
+  }
+
+  const transforms = [`f_jpg`, `q_auto`, `w_${width}`, `c_limit`];
+  // Use frame 0 (or 1s in) as the poster.
+  const safeSuffix = suffix.replace(/\.[^/.]+$/, ".jpg");
+
+  return `${prefix}${transforms.join(",")}/${safeSuffix}`;
 }

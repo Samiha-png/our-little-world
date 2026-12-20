@@ -24,6 +24,8 @@ import {
   inferPhotoDate,
   formatFileSize,
   getCloudinaryOptimizedUrl,
+  isVideoUrl,
+  getCloudinaryVideoThumbUrl,
 } from "../services/galleryUtils";
 import "./Memories.css";
 
@@ -84,6 +86,13 @@ function isVoiceMemory(note) {
   return note?.type === "voice" && Boolean(note?.audioUrl);
 }
 
+function isVideoMemory(memory) {
+  return (
+    memory?.mediaType === "video" ||
+    isVideoUrl(memory?.imageUrl || memory?.audioUrl || "")
+  );
+}
+
 export default function Memories({ ctx }) {
   const { space, user, profile } = ctx;
   const activeSpaceId = space?.id || null;
@@ -110,7 +119,7 @@ export default function Memories({ ctx }) {
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [albumModalOpen, setAlbumModalOpen] = useState(false);
   const [editingAlbum, setEditingAlbum] = useState(null);
-  const [deleteConfirmTarget, setDeleteConfirmTarget] = useState(null); // { type: 'photo'|'album', item }
+  const [deleteConfirmTarget, setDeleteConfirmTarget] = useState(null);
 
   /* Forms & action states */
   const [form, setForm] = useState(EMPTY_FORM);
@@ -128,7 +137,7 @@ export default function Memories({ ctx }) {
   const [formError, setFormError] = useState("");
   const [albumFormError, setAlbumFormError] = useState("");
   const [viewerError, setViewerError] = useState("");
-  const [toast, setToast] = useState(null); // { text, type: 'success'|'error'|'info' }
+  const [toast, setToast] = useState(null);
 
   /* Bulk upload queue state */
   const [uploadQueue, setUploadQueue] = useState([]);
@@ -162,10 +171,7 @@ export default function Memories({ ctx }) {
     };
   }, []);
 
-  /* =========================================================
-     REALTIME FIRESTORE LISTENERS
-  ========================================================= */
-
+  /* REALTIME LISTENERS */
   useEffect(() => {
     if (!activeSpaceId) {
       setMemories([]);
@@ -196,9 +202,7 @@ export default function Memories({ ctx }) {
 
     const unsubAlbums = listenAlbums(
       activeSpaceId,
-      (items) => {
-        setAlbums(items || []);
-      },
+      (items) => setAlbums(items || []),
       (err) => {
         console.error("[Albums listener]", err);
         if (err?.code === "permission-denied") {
@@ -220,16 +224,12 @@ export default function Memories({ ctx }) {
     };
   }, [activeSpaceId]);
 
-  /* Keep folder -> album cache synced with live Firestore albums */
+  /* Keep folder -> album cache synced */
   useEffect(() => {
     const map = new Map();
     for (const album of albums) {
-      if (album.folderKey) {
-        map.set(album.folderKey, album);
-      }
-      if (album.folderPath) {
-        map.set(normalizeAlbumKey(album.folderPath), album);
-      }
+      if (album.folderKey) map.set(album.folderKey, album);
+      if (album.folderPath) map.set(normalizeAlbumKey(album.folderPath), album);
       if (album.name) {
         const nameKey = normalizeAlbumKey(album.name);
         if (!map.has(nameKey)) map.set(nameKey, album);
@@ -247,18 +247,21 @@ export default function Memories({ ctx }) {
     return set;
   }, [memories]);
 
-  const voiceNotes = useMemo(() => {
-    return notes.filter(isVoiceMemory);
-  }, [notes]);
+  const voiceNotes = useMemo(() => notes.filter(isVoiceMemory), [notes]);
 
   const albumPhotoStats = useMemo(() => {
     const stats = new Map();
     for (const m of memories) {
       if (!m.albumId) continue;
-      const entry = stats.get(m.albumId) || { count: 0, firstImage: null };
+      const entry = stats.get(m.albumId) || {
+        count: 0,
+        firstImage: null,
+        firstMediaType: "image",
+      };
       entry.count += 1;
       if (!entry.firstImage && m.imageUrl) {
         entry.firstImage = m.imageUrl;
+        entry.firstMediaType = isVideoMemory(m) ? "video" : "image";
       }
       stats.set(m.albumId, entry);
     }
@@ -380,23 +383,20 @@ export default function Memories({ ctx }) {
     }
   }, [activeMemoryId]);
 
-  /* Close viewer if memory disappeared */
   useEffect(() => {
     if (activeMemoryId && !activeMemory) {
       setActiveMemoryId(null);
     }
   }, [activeMemoryId, activeMemory]);
 
-  /* Keyboard navigation for full-screen photo viewer */
+  /* Keyboard nav */
   useEffect(() => {
     if (!activeMemory || deleteConfirmTarget) return undefined;
 
     function handleKeyDown(event) {
       const tag = event.target?.tagName?.toLowerCase();
       if (tag === "input" || tag === "textarea" || tag === "select") {
-        if (event.key === "Escape") {
-          setEditingCaption(false);
-        }
+        if (event.key === "Escape") setEditingCaption(false);
         return;
       }
 
@@ -417,37 +417,30 @@ export default function Memories({ ctx }) {
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [activeMemory, activeIndex, viewerList, deleteConfirmTarget]);
 
-  /* =========================================================
-     ALBUM RESOLUTION & CREATION FOR FOLDER UPLOADS
-  ========================================================= */
-
+  /* ALBUM RESOLUTION */
   const resolveAlbumForUpload = useCallback(
     async (item, fallbackAlbum = null) => {
       if (!activeSpaceId || !user?.uid) return null;
 
-      // Single/multi photo upload into an explicitly selected album.
-      if (!item.folderPath) {
-        return fallbackAlbum || null;
-      }
+      if (!item.folderPath) return fallbackAlbum || null;
 
-      // If uploading a folder directly inside an open album, preserve nested path under it.
       const combinedPath = fallbackAlbum
         ? `${fallbackAlbum.folderPath || fallbackAlbum.name} / ${item.folderPath}`
         : item.folderPath;
       const combinedKey = normalizeAlbumKey(combinedPath);
       const cached = albumCacheRef.current.get(combinedKey);
-      if (cached) {
-        return cached;
-      }
+      if (cached) return cached;
 
-      // Prevent duplicate album creation when concurrent workers inspect the same folder.
       const pendingKey = `__pending__${combinedKey}`;
       if (albumCacheRef.current.has(pendingKey)) {
         return albumCacheRef.current.get(pendingKey);
       }
 
       const promise = createAlbum(activeSpaceId, user.uid, myName, {
-        name: item.albumName || combinedPath.split("/").pop()?.trim() || "Folder Album",
+        name:
+          item.albumName ||
+          combinedPath.split("/").pop()?.trim() ||
+          "Folder Album",
         description: "",
         folderPath: combinedPath,
         parentPath: fallbackAlbum
@@ -471,10 +464,7 @@ export default function Memories({ ctx }) {
     [activeSpaceId, user?.uid, myName]
   );
 
-  /* =========================================================
-     CONTROLLED-CONCURRENCY UPLOAD QUEUE
-  ========================================================= */
-
+  /* UPLOAD QUEUE */
   const processUploadItems = useCallback(
     async (itemsToUpload, { fallbackAlbum = null, isBatch = true } = {}) => {
       if (!activeSpaceId || !user?.uid || itemsToUpload.length === 0) return;
@@ -502,11 +492,7 @@ export default function Memories({ ctx }) {
           const item = itemsToUpload[cursor];
           cursor += 1;
 
-          updateItem(item.queueId, {
-            status: "uploading",
-            progress: 5,
-            error: "",
-          });
+          updateItem(item.queueId, { status: "uploading", progress: 5, error: "" });
 
           try {
             const album = await resolveAlbumForUpload(item, fallbackAlbum);
@@ -523,12 +509,9 @@ export default function Memories({ ctx }) {
               fileFingerprint: item.fingerprint,
               originalName: item.file.name,
               skipNotification: isBatch,
-              onProgress: (percent) => {
-                updateItem(item.queueId, { progress: percent });
-              },
+              onProgress: (percent) => updateItem(item.queueId, { progress: percent }),
             });
 
-            // Automatically set first uploaded photo as the album cover if none exists.
             if (album?.id && !album.coverUrl && result?.imageUrl) {
               album.coverUrl = result.imageUrl;
               album.coverMemoryId = result.id;
@@ -563,19 +546,19 @@ export default function Memories({ ctx }) {
 
       if (cancelQueueRef.current) {
         showToast(
-          `Upload stopped. ${completedCount} photo${completedCount === 1 ? "" : "s"} saved.`,
+          `Upload stopped. ${completedCount} item${completedCount === 1 ? "" : "s"} saved.`,
           "info"
         );
       } else if (failedCount > 0) {
         showToast(
-          `Saved ${completedCount} photo${completedCount === 1 ? "" : "s"}, ${failedCount} failed. You can retry failed uploads.`,
+          `Saved ${completedCount} item${completedCount === 1 ? "" : "s"}, ${failedCount} failed.`,
           "error"
         );
       } else if (completedCount > 0) {
         showToast(
           completedCount === 1
-            ? "Photo added to Our Memories ♥"
-            : `${completedCount} photos added to Our Memories ♥`,
+            ? "Memory added ♥"
+            : `${completedCount} memories added ♥`,
           "success"
         );
       }
@@ -620,8 +603,8 @@ export default function Memories({ ctx }) {
       setQueueOpen(true);
       showToast(
         inspection.duplicates.length > 0
-          ? "Those photos appear to be uploaded already."
-          : "No supported image files were found in your selection.",
+          ? "Those files appear to be uploaded already."
+          : "No supported photos or videos were found in your selection.",
         "info"
       );
       return;
@@ -687,15 +670,14 @@ export default function Memories({ ctx }) {
     setQueueOpen(false);
   }
 
-  /* =========================================================
-     MANUAL ADD MEMORY MODAL (PRESERVES ORIGINAL EXPERIENCE)
-  ========================================================= */
-
+  /* ADD MEMORY MODAL */
   function openAddMemory(defaultAlbumId = "") {
     setFormError("");
     setForm({
       ...EMPTY_FORM(),
-      albumId: defaultAlbumId || (activeTab === "albums" && selectedAlbumId ? selectedAlbumId : ""),
+      albumId:
+        defaultAlbumId ||
+        (activeTab === "albums" && selectedAlbumId ? selectedAlbumId : ""),
     });
     setAddModalOpen(true);
   }
@@ -751,10 +733,7 @@ export default function Memories({ ctx }) {
     }
   }
 
-  /* =========================================================
-     ALBUM MODAL HANDLERS
-  ========================================================= */
-
+  /* ALBUM MODAL */
   function openCreateAlbumModal(preset = null) {
     setEditingAlbum(null);
     setAlbumFormError("");
@@ -825,10 +804,7 @@ export default function Memories({ ctx }) {
     }
   }
 
-  /* =========================================================
-     VIEWER ACTIONS (FAVORITE, CAPTION, ALBUM, REACTION, DELETE)
-  ========================================================= */
-
+  /* VIEWER ACTIONS */
   async function handleToggleFavorite(memory, event) {
     if (event) event.stopPropagation();
     if (!activeSpaceId || !user?.uid || !memory?.id || favBusyId) return;
@@ -891,7 +867,7 @@ export default function Memories({ ctx }) {
       );
     } catch (err) {
       console.error("Move album failed:", err);
-      setViewerError(err?.message || "Could not move photo.");
+      setViewerError(err?.message || "Could not move memory.");
     } finally {
       setMoveBusy(false);
     }
@@ -940,13 +916,13 @@ export default function Memories({ ctx }) {
         if (activeMemoryId === deleteConfirmTarget.item.id) {
           setActiveMemoryId(null);
         }
-        showToast("Photo deleted.", "info");
+        showToast("Memory deleted.", "info");
       } else if (deleteConfirmTarget.type === "album") {
         await deleteAlbum(activeSpaceId, deleteConfirmTarget.item.id, user.uid);
         if (selectedAlbumId === deleteConfirmTarget.item.id) {
           setSelectedAlbumId(null);
         }
-        showToast("Album removed. Photos were kept safely.", "info");
+        showToast("Album removed. Memories were kept safely.", "info");
       }
       setDeleteConfirmTarget(null);
     } catch (err) {
@@ -959,7 +935,6 @@ export default function Memories({ ctx }) {
     }
   }
 
-  /* Queue summary counts */
   const queueStats = useMemo(() => {
     const total = uploadQueue.length;
     const done = uploadQueue.filter((i) => i.status === "done").length;
@@ -972,13 +947,13 @@ export default function Memories({ ctx }) {
     return { total, done, failed, overallPercent };
   }, [uploadQueue]);
 
-  /* =========================================================
-     RENDER HELPERS
-  ========================================================= */
-
+  /* RENDER HELPERS */
   function renderPhotoCard(memory, index) {
+    const video = isVideoMemory(memory);
     const thumbUrl = memory.imageUrl
-      ? getCloudinaryOptimizedUrl(memory.imageUrl, { width: 640, crop: "limit" })
+      ? video
+        ? getCloudinaryVideoThumbUrl(memory.imageUrl, { width: 640 })
+        : getCloudinaryOptimizedUrl(memory.imageUrl, { width: 640, crop: "limit" })
       : "";
     const isFav = Boolean(memory.isFavorite);
     const pickedReaction = memory.reactions?.[user?.uid];
@@ -989,7 +964,7 @@ export default function Memories({ ctx }) {
         initial={{ opacity: 0, y: 18 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ delay: Math.min((index % PAGE_SIZE) * 0.03, 0.3) }}
-        className="gallery-card"
+        className={`gallery-card ${video ? "is-video" : ""}`}
         onClick={() => setActiveMemoryId(memory.id)}
       >
         <div className="gallery-card-media">
@@ -1004,6 +979,19 @@ export default function Memories({ ctx }) {
             <div className="gallery-card-blank">
               <span>{memory.title?.charAt(0) || "♡"}</span>
             </div>
+          )}
+
+          {video && (
+            <>
+              <span className="gallery-video-badge" aria-label="Video memory">
+                ▶
+              </span>
+              {memory.videoDuration ? (
+                <span className="gallery-video-duration">
+                  {formatAudioDuration(memory.videoDuration)}
+                </span>
+              ) : null}
+            </>
           )}
 
           <button
@@ -1021,7 +1009,7 @@ export default function Memories({ ctx }) {
           )}
 
           <div className="gallery-card-hover">
-            <span>View photo</span>
+            <span>{video ? "Play memory" : "View photo"}</span>
             {pickedReaction && <em>{pickedReaction}</em>}
           </div>
         </div>
@@ -1039,24 +1027,26 @@ export default function Memories({ ctx }) {
                 <span>{memory.authorName}</span>
               </>
             )}
+            {video && (
+              <>
+                <span className="meta-dot">·</span>
+                <span>🎬 Video</span>
+              </>
+            )}
           </div>
         </div>
       </motion.article>
     );
   }
 
-  /* =========================================================
-     RENDER
-  ========================================================= */
-
+  /* RENDER */
   return (
     <div className="page-container memories-page">
-      {/* Hidden file inputs for Folder and Multi-Photo uploads */}
       <input
         ref={folderInputRef}
         type="file"
         multiple
-        accept="image/*,.heic,.heif"
+        accept="image/*,video/*,.heic,.heif"
         webkitdirectory=""
         directory=""
         className="memories-hidden-input"
@@ -1066,16 +1056,14 @@ export default function Memories({ ctx }) {
         ref={multiPhotoInputRef}
         type="file"
         multiple
-        accept="image/*,.heic,.heif"
+        accept="image/*,video/*,.heic,.heif"
         className="memories-hidden-input"
         onChange={(e) => handleBulkFilesSelected(e, "photos")}
       />
 
-      {/* Ambient glow orbs */}
       <div className="memories-orb memories-orb-one" />
       <div className="memories-orb memories-orb-two" />
 
-      {/* TOAST */}
       <AnimatePresence>
         {toast && (
           <motion.div
@@ -1103,7 +1091,7 @@ export default function Memories({ ctx }) {
             Our <em>Memories</em>
           </h1>
           <p className="memories-intro">
-            Every little moment, kept forever.
+            Every little photo, video, and moment — kept forever.
           </p>
         </div>
 
@@ -1125,7 +1113,7 @@ export default function Memories({ ctx }) {
             disabled={uploadingBatch || !activeSpaceId}
           >
             <span aria-hidden="true">＋</span>
-            Upload Photos
+            Upload Photos & Videos
           </button>
 
           <button
@@ -1153,7 +1141,7 @@ export default function Memories({ ctx }) {
               setSelectedAlbumId(null);
             }}
           >
-            All Photos
+            All Memories
             <span className="tab-count">{memories.length}</span>
           </button>
 
@@ -1208,7 +1196,7 @@ export default function Memories({ ctx }) {
                 ? "Search albums…"
                 : activeTab === "voices"
                   ? "Search voice memories…"
-                  : "Search photos, captions, albums…"
+                  : "Search photos, videos, captions…"
             }
             aria-label="Search memories"
           />
@@ -1228,7 +1216,7 @@ export default function Memories({ ctx }) {
               className="gallery-sort"
               value={photoSort}
               onChange={(e) => setPhotoSort(e.target.value)}
-              aria-label="Sort photos"
+              aria-label="Sort memories"
             >
               <option value="newest">Newest first</option>
               <option value="oldest">Oldest first</option>
@@ -1258,14 +1246,13 @@ export default function Memories({ ctx }) {
         </div>
       </section>
 
-      {/* LOAD ERROR */}
       {loadError && (
         <div className="gallery-banner is-error" role="alert">
           <strong>Notice:</strong> {loadError}
         </div>
       )}
 
-      {/* UPLOAD QUEUE & PROGRESS PANEL */}
+      {/* UPLOAD QUEUE */}
       <AnimatePresence>
         {queueOpen && (uploadQueue.length > 0 || uploadWarnings) && (
           <motion.section
@@ -1278,42 +1265,28 @@ export default function Memories({ ctx }) {
               <div>
                 <strong>
                   {uploadingBatch
-                    ? `Uploading photos… ${queueStats.done} / ${queueStats.total}`
+                    ? `Uploading memories… ${queueStats.done} / ${queueStats.total}`
                     : queueStats.total === 0
                       ? "Selection summary"
                       : `Upload complete · ${queueStats.done} / ${queueStats.total} saved`}
                 </strong>
                 {queueStats.failed > 0 && (
-                  <span className="upload-fail-pill">
-                    {queueStats.failed} failed
-                  </span>
+                  <span className="upload-fail-pill">{queueStats.failed} failed</span>
                 )}
               </div>
 
               <div className="upload-queue-actions">
                 {!uploadingBatch && queueStats.failed > 0 && (
-                  <button
-                    type="button"
-                    className="queue-action-btn"
-                    onClick={handleRetryFailed}
-                  >
+                  <button type="button" className="queue-action-btn" onClick={handleRetryFailed}>
                     Retry failed
                   </button>
                 )}
                 {uploadingBatch ? (
-                  <button
-                    type="button"
-                    className="queue-action-btn is-danger"
-                    onClick={handleCancelQueue}
-                  >
+                  <button type="button" className="queue-action-btn is-danger" onClick={handleCancelQueue}>
                     Stop
                   </button>
                 ) : (
-                  <button
-                    type="button"
-                    className="queue-action-btn"
-                    onClick={handleDismissQueue}
-                  >
+                  <button type="button" className="queue-action-btn" onClick={handleDismissQueue}>
                     Dismiss
                   </button>
                 )}
@@ -1332,31 +1305,16 @@ export default function Memories({ ctx }) {
             {uploadWarnings && (
               <div className="upload-warnings">
                 {uploadWarnings.unsupported.length > 0 && (
-                  <p>
-                    ⚠ Skipped {uploadWarnings.unsupported.length} unsupported file
-                    {uploadWarnings.unsupported.length === 1 ? "" : "s"} (supported:
-                    JPG, JPEG, PNG, WEBP, HEIC).
-                  </p>
+                  <p>⚠ Skipped {uploadWarnings.unsupported.length} unsupported files.</p>
                 )}
                 {uploadWarnings.audioFiles.length > 0 && (
-                  <p>
-                    ♫ Skipped {uploadWarnings.audioFiles.length} audio file
-                    {uploadWarnings.audioFiles.length === 1 ? "" : "s"} — voice
-                    notes belong in the Voices tab.
-                  </p>
+                  <p>♫ Skipped {uploadWarnings.audioFiles.length} audio files — use Voices tab.</p>
                 )}
                 {uploadWarnings.duplicates.length > 0 && (
-                  <p>
-                    ↺ Skipped {uploadWarnings.duplicates.length} duplicate photo
-                    {uploadWarnings.duplicates.length === 1 ? "" : "s"}.
-                  </p>
+                  <p>↺ Skipped {uploadWarnings.duplicates.length} duplicates.</p>
                 )}
                 {uploadWarnings.oversized.length > 0 && (
-                  <p>
-                    ! Skipped {uploadWarnings.oversized.length} photo
-                    {uploadWarnings.oversized.length === 1 ? "" : "s"} larger than
-                    20 MB.
-                  </p>
+                  <p>! Skipped {uploadWarnings.oversized.length} oversized files.</p>
                 )}
               </div>
             )}
@@ -1364,10 +1322,7 @@ export default function Memories({ ctx }) {
             {uploadQueue.length > 0 && (
               <div className="upload-file-list">
                 {uploadQueue.slice(0, 60).map((item) => (
-                  <div
-                    className={`upload-file-row is-${item.status}`}
-                    key={item.queueId}
-                  >
+                  <div className={`upload-file-row is-${item.status}`} key={item.queueId}>
                     <div className="upload-file-info">
                       <span className="upload-file-name">{item.name}</span>
                       <small>
@@ -1376,7 +1331,6 @@ export default function Memories({ ctx }) {
                         {item.error ? ` · ${item.error}` : ""}
                       </small>
                     </div>
-
                     <div className="upload-file-right">
                       {item.status === "failed" && !uploadingBatch ? (
                         <button
@@ -1398,27 +1352,18 @@ export default function Memories({ ctx }) {
                         </span>
                       )}
                       <div className="upload-mini-bar">
-                        <div
-                          style={{
-                            width: `${item.status === "done" ? 100 : item.progress}%`,
-                          }}
-                        />
+                        <div style={{ width: `${item.status === "done" ? 100 : item.progress}%` }} />
                       </div>
                     </div>
                   </div>
                 ))}
-                {uploadQueue.length > 60 && (
-                  <p className="upload-queue-more">
-                    Showing first 60 of {uploadQueue.length} files in this queue.
-                  </p>
-                )}
               </div>
             )}
           </motion.section>
         )}
       </AnimatePresence>
 
-      {/* LOADING STATE */}
+      {/* MAIN VIEWS */}
       {loadingMemories ? (
         <div className="gallery-empty">
           <div className="memories-empty-icon">♡</div>
@@ -1426,12 +1371,11 @@ export default function Memories({ ctx }) {
           <p>Gathering every saved moment.</p>
         </div>
       ) : activeTab === "albums" && !selectedAlbum ? (
-        /* ========================= ALBUMS OVERVIEW ========================= */
         <section className="albums-section">
           <div className="albums-top-bar">
             <p className="albums-subtitle">
               {albums.length === 0
-                ? "Create your first album or upload a whole folder to organize it automatically."
+                ? "Create your first album or upload a folder of photos & videos."
                 : `${albums.length} shared album${albums.length === 1 ? "" : "s"}`}
             </p>
             <button
@@ -1449,10 +1393,16 @@ export default function Memories({ ctx }) {
                 const stats = albumPhotoStats.get(album.id) || {
                   count: 0,
                   firstImage: null,
+                  firstMediaType: "image",
                 };
                 const rawCover = album.coverUrl || stats.firstImage;
+                const coverIsVideo =
+                  stats.firstMediaType === "video" ||
+                  (rawCover && isVideoUrl(rawCover));
                 const coverUrl = rawCover
-                  ? getCloudinaryOptimizedUrl(rawCover, { width: 640, crop: "limit" })
+                  ? coverIsVideo
+                    ? getCloudinaryVideoThumbUrl(rawCover, { width: 640 })
+                    : getCloudinaryOptimizedUrl(rawCover, { width: 640, crop: "limit" })
                   : "";
 
                 return (
@@ -1464,30 +1414,20 @@ export default function Memories({ ctx }) {
                   >
                     <div className="album-cover">
                       {coverUrl ? (
-                        <img
-                          src={coverUrl}
-                          alt={album.name}
-                          loading="lazy"
-                          decoding="async"
-                        />
+                        <img src={coverUrl} alt={album.name} loading="lazy" decoding="async" />
                       ) : (
                         <div className="album-cover-placeholder">
                           <span>♡</span>
                         </div>
                       )}
+                      {coverIsVideo && <span className="gallery-video-badge">▶</span>}
                       <span className="album-count-pill">
-                        {stats.count} {stats.count === 1 ? "photo" : "photos"}
+                        {stats.count} {stats.count === 1 ? "memory" : "memories"}
                       </span>
                     </div>
-
                     <div className="album-card-body">
                       <h3>{album.name}</h3>
-                      {album.folderPath && album.folderPath !== album.name && (
-                        <p className="album-folder-path">{album.folderPath}</p>
-                      )}
-                      {album.description && (
-                        <p className="album-desc">{album.description}</p>
-                      )}
+                      {album.description && <p className="album-desc">{album.description}</p>}
                     </div>
                   </motion.article>
                 );
@@ -1496,15 +1436,12 @@ export default function Memories({ ctx }) {
           ) : (
             <div className="gallery-empty">
               <div className="memories-empty-icon">🗂️</div>
-              <h3>
-                {normalizedSearch ? "No matching albums" : "No albums yet"}
-              </h3>
+              <h3>{normalizedSearch ? "No matching albums" : "No albums yet"}</h3>
               <p>
                 {normalizedSearch
                   ? "Try searching a different album name."
-                  : "Upload a folder from your computer to create albums automatically, or start with a classic favorite below."}
+                  : "Upload a folder to create albums automatically."}
               </p>
-
               {!normalizedSearch && (
                 <>
                   <div className="album-suggestions">
@@ -1519,7 +1456,6 @@ export default function Memories({ ctx }) {
                       </button>
                     ))}
                   </div>
-
                   <div className="empty-actions">
                     <button
                       type="button"
@@ -1542,7 +1478,6 @@ export default function Memories({ ctx }) {
           )}
         </section>
       ) : activeTab === "albums" && selectedAlbum ? (
-        /* ========================= ALBUM DETAIL VIEW ========================= */
         <section className="album-detail-section">
           <div className="album-detail-header">
             <div>
@@ -1554,16 +1489,11 @@ export default function Memories({ ctx }) {
                 ← Back to Albums
               </button>
               <h2>{selectedAlbum.name}</h2>
-              {selectedAlbum.folderPath &&
-                selectedAlbum.folderPath !== selectedAlbum.name && (
-                  <p className="album-folder-path">{selectedAlbum.folderPath}</p>
-                )}
               {selectedAlbum.description && (
                 <p className="album-detail-desc">{selectedAlbum.description}</p>
               )}
               <span className="album-detail-count">
-                {filteredPhotos.length}{" "}
-                {filteredPhotos.length === 1 ? "photo" : "photos"}
+                {filteredPhotos.length} {filteredPhotos.length === 1 ? "memory" : "memories"}
               </span>
             </div>
 
@@ -1574,7 +1504,7 @@ export default function Memories({ ctx }) {
                 onClick={() => triggerMultiPhotoUpload(selectedAlbum)}
                 disabled={uploadingBatch}
               >
-                + Add Photos
+                + Add Photos / Videos
               </button>
               <button
                 type="button"
@@ -1595,9 +1525,7 @@ export default function Memories({ ctx }) {
                 <button
                   type="button"
                   className="gallery-btn gallery-btn-danger"
-                  onClick={() =>
-                    setDeleteConfirmTarget({ type: "album", item: selectedAlbum })
-                  }
+                  onClick={() => setDeleteConfirmTarget({ type: "album", item: selectedAlbum })}
                 >
                   Delete Album
                 </button>
@@ -1626,36 +1554,25 @@ export default function Memories({ ctx }) {
             <div className="gallery-empty">
               <div className="memories-empty-icon">♡</div>
               <h3>This album is empty</h3>
-              <p>Add photos or upload a folder directly into "{selectedAlbum.name}".</p>
+              <p>Add photos or videos into "{selectedAlbum.name}".</p>
               <div className="empty-actions">
                 <button
                   type="button"
                   className="gallery-btn gallery-btn-primary"
                   onClick={() => triggerMultiPhotoUpload(selectedAlbum)}
                 >
-                  Add Photos
-                </button>
-                <button
-                  type="button"
-                  className="gallery-btn gallery-btn-secondary"
-                  onClick={() => triggerFolderUpload(selectedAlbum)}
-                >
-                  Upload Folder Here
+                  Add Photos / Videos
                 </button>
               </div>
             </div>
           )}
         </section>
       ) : activeTab === "voices" ? (
-        /* ========================= VOICE MEMORIES TAB ========================= */
         <section className="voice-memories-section">
           <div className="voices-banner">
             <div>
               <h3>Voice Memories</h3>
-              <p>
-                Your saved voice notes live safely separate from photos and keep
-                playing just like before.
-              </p>
+              <p>Your saved voice notes live safely separate from photos & videos.</p>
             </div>
             <button
               type="button"
@@ -1671,25 +1588,16 @@ export default function Memories({ ctx }) {
               {filteredVoices.map((note) => (
                 <article className="voice-memory-card" key={note.id}>
                   <div className="voice-memory-head">
-                    <span className="voice-memory-icon" aria-hidden="true">
-                      ♫
-                    </span>
+                    <span className="voice-memory-icon" aria-hidden="true">♫</span>
                     <div>
                       <strong>{note.title || "Voice note"}</strong>
                       <small>
                         {note.authorName || "Someone"}
-                        {note.duration
-                          ? ` · ${formatAudioDuration(note.duration)}`
-                          : ""}
+                        {note.duration ? ` · ${formatAudioDuration(note.duration)}` : ""}
                       </small>
                     </div>
                   </div>
-                  <audio
-                    controls
-                    preload="none"
-                    src={note.audioUrl}
-                    className="voice-memory-audio"
-                  />
+                  <audio controls preload="none" src={note.audioUrl} className="voice-memory-audio" />
                 </article>
               ))}
             </div>
@@ -1709,88 +1617,53 @@ export default function Memories({ ctx }) {
           )}
         </section>
       ) : photoLayout === "timeline" && activeTab === "all" ? (
-        /* ========================= TIMELINE VIEW ========================= */
         <div className="memories-timeline">
-          {displayedPhotos.map((memory, index) => (
-            <motion.article
-              key={memory.id}
-              initial={{ opacity: 0, x: -16 }}
-              animate={{ opacity: 1, x: 0 }}
-              transition={{ delay: Math.min(index * 0.03, 0.3) }}
-              className="timeline-item"
-            >
-              <div className="timeline-marker">
-                <div className="timeline-dot" />
-              </div>
-
-              <div
-                className="timeline-content"
-                onClick={() => setActiveMemoryId(memory.id)}
+          {displayedPhotos.map((memory, index) => {
+            const video = isVideoMemory(memory);
+            return (
+              <motion.article
+                key={memory.id}
+                initial={{ opacity: 0, x: -16 }}
+                animate={{ opacity: 1, x: 0 }}
+                transition={{ delay: Math.min(index * 0.03, 0.3) }}
+                className="timeline-item"
               >
-                <div className="timeline-content-top">
-                  <p className="timeline-date">{formatDate(memory.date)}</p>
-                  <span className="timeline-open">View →</span>
+                <div className="timeline-marker">
+                  <div className="timeline-dot" />
                 </div>
-                <p className="timeline-title">{memory.title}</p>
-                {memory.caption && (
-                  <p className="timeline-caption">{memory.caption}</p>
-                )}
-                <div className="timeline-author">
-                  <span className="timeline-author-dot" />
-                  {memory.authorName || "You"}
-                  {memory.albumName ? ` · ${memory.albumName}` : ""}
+                <div className="timeline-content" onClick={() => setActiveMemoryId(memory.id)}>
+                  <div className="timeline-content-top">
+                    <p className="timeline-date">{formatDate(memory.date)}</p>
+                    <span className="timeline-open">{video ? "Play ▶" : "View →"}</span>
+                  </div>
+                  <p className="timeline-title">
+                    {memory.title} {video && <span className="timeline-video-tag">🎬</span>}
+                  </p>
+                  {memory.caption && <p className="timeline-caption">{memory.caption}</p>}
+                  <div className="timeline-author">
+                    <span className="timeline-author-dot" />
+                    {memory.authorName || "You"}
+                    {memory.albumName ? ` · ${memory.albumName}` : ""}
+                  </div>
                 </div>
-              </div>
-            </motion.article>
-          ))}
-
+              </motion.article>
+            );
+          })}
           {filteredPhotos.length === 0 && (
             <div className="gallery-empty">
               <div className="memories-empty-icon">♡</div>
               <h3>The story starts here</h3>
-              <p>Upload photos or a folder to watch your timeline grow.</p>
-              <div className="empty-actions">
-                <button
-                  type="button"
-                  className="gallery-btn gallery-btn-primary"
-                  onClick={() => triggerFolderUpload(null)}
-                >
-                  Upload Folder
-                </button>
-                <button
-                  type="button"
-                  className="gallery-btn gallery-btn-secondary"
-                  onClick={() => triggerMultiPhotoUpload(null)}
-                >
-                  Upload Photos
-                </button>
-              </div>
-            </div>
-          )}
-
-          {visibleCount < filteredPhotos.length && (
-            <div className="gallery-load-more">
-              <button
-                type="button"
-                className="gallery-btn gallery-btn-secondary"
-                onClick={() => setVisibleCount((c) => c + PAGE_SIZE)}
-              >
-                Load more ({filteredPhotos.length - visibleCount} remaining)
-              </button>
+              <p>Upload photos or videos to watch your timeline grow.</p>
             </div>
           )}
         </div>
       ) : (
-        /* ========================= ALL PHOTOS / FAVOURITES GRID ========================= */
         <>
           {displayedPhotos.length > 0 ? (
             <>
               <div className="gallery-grid">
-                {displayedPhotos.map((memory, index) =>
-                  renderPhotoCard(memory, index)
-                )}
+                {displayedPhotos.map((memory, index) => renderPhotoCard(memory, index))}
               </div>
-
               {visibleCount < filteredPhotos.length && (
                 <div className="gallery-load-more">
                   <button
@@ -1798,7 +1671,7 @@ export default function Memories({ ctx }) {
                     className="gallery-btn gallery-btn-secondary"
                     onClick={() => setVisibleCount((c) => c + PAGE_SIZE)}
                   >
-                    Load more photos ({filteredPhotos.length - visibleCount} remaining)
+                    Load more memories ({filteredPhotos.length - visibleCount} remaining)
                   </button>
                 </div>
               )}
@@ -1819,35 +1692,15 @@ export default function Memories({ ctx }) {
                 {normalizedSearch
                   ? "Try a different search term or clear your filter."
                   : activeTab === "favorites"
-                    ? "Tap the heart on any photo to keep it in your Favourites."
-                    : "Upload a whole folder from your computer or add individual photos to start your shared collection."}
+                    ? "Tap the heart on any photo or video to keep it in Favourites."
+                    : "Upload a folder or add photos & videos to start your collection."}
               </p>
-              {!normalizedSearch && activeTab === "all" && (
-                <div className="empty-actions">
-                  <button
-                    type="button"
-                    className="gallery-btn gallery-btn-primary"
-                    onClick={() => triggerFolderUpload(null)}
-                  >
-                    Upload Folder
-                  </button>
-                  <button
-                    type="button"
-                    className="gallery-btn gallery-btn-secondary"
-                    onClick={() => triggerMultiPhotoUpload(null)}
-                  >
-                    Upload Photos
-                  </button>
-                </div>
-              )}
             </div>
           )}
         </>
       )}
 
-      {/* =========================================================
-          FULL-SCREEN PHOTO VIEWER (LIGHTBOX)
-      ========================================================= */}
+      {/* LIGHTBOX */}
       <AnimatePresence>
         {activeMemory && (
           <motion.div
@@ -1879,16 +1732,24 @@ export default function Memories({ ctx }) {
                   <button
                     type="button"
                     className="lightbox-nav lightbox-prev"
-                    onClick={() =>
-                      setActiveMemoryId(viewerList[activeIndex - 1].id)
-                    }
-                    aria-label="Previous photo"
+                    onClick={() => setActiveMemoryId(viewerList[activeIndex - 1].id)}
+                    aria-label="Previous"
                   >
                     ‹
                   </button>
                 )}
 
-                {activeMemory.imageUrl ? (
+                {isVideoMemory(activeMemory) ? (
+                  <video
+                    key={activeMemory.id}
+                    src={activeMemory.imageUrl}
+                    controls
+                    autoPlay
+                    playsInline
+                    className="lightbox-video"
+                    poster={getCloudinaryVideoThumbUrl(activeMemory.imageUrl, { width: 1600 })}
+                  />
+                ) : activeMemory.imageUrl ? (
                   <img
                     src={getCloudinaryOptimizedUrl(activeMemory.imageUrl, {
                       width: 1600,
@@ -1906,10 +1767,8 @@ export default function Memories({ ctx }) {
                   <button
                     type="button"
                     className="lightbox-nav lightbox-next"
-                    onClick={() =>
-                      setActiveMemoryId(viewerList[activeIndex + 1].id)
-                    }
-                    aria-label="Next photo"
+                    onClick={() => setActiveMemoryId(viewerList[activeIndex + 1].id)}
+                    aria-label="Next"
                   >
                     ›
                   </button>
@@ -1992,14 +1851,11 @@ export default function Memories({ ctx }) {
                   <>
                     <h2>{activeMemory.title || "Sweet moment"}</h2>
                     <p className="lightbox-meta">
-                      {formatDate(activeMemory.date)} ·{" "}
-                      {activeMemory.authorName || "You"}
+                      {formatDate(activeMemory.date)} · {activeMemory.authorName || "You"}
                     </p>
-
                     <p className="lightbox-caption">
                       {activeMemory.caption || "No caption yet."}
                     </p>
-
                     <button
                       type="button"
                       className="lightbox-edit-trigger"
@@ -2037,9 +1893,7 @@ export default function Memories({ ctx }) {
                     <button
                       type="button"
                       className="lightbox-cover-btn"
-                      onClick={() =>
-                        handleSetAlbumCover(activeMemory.albumId, activeMemory)
-                      }
+                      onClick={() => handleSetAlbumCover(activeMemory.albumId, activeMemory)}
                     >
                       Use as album cover
                     </button>
@@ -2047,13 +1901,10 @@ export default function Memories({ ctx }) {
                 </div>
 
                 <div className="memory-reaction-section">
-                  <span className="memory-reaction-label">
-                    leave a little feeling
-                  </span>
+                  <span className="memory-reaction-label">leave a little feeling</span>
                   <div className="memory-modal-reactions">
                     {REACTIONS.map((reaction) => {
-                      const picked =
-                        activeMemory.reactions?.[user?.uid] === reaction;
+                      const picked = activeMemory.reactions?.[user?.uid] === reaction;
                       return (
                         <button
                           key={reaction}
@@ -2076,21 +1927,14 @@ export default function Memories({ ctx }) {
                 )}
 
                 <div className="lightbox-footer">
-                  <span className="lightbox-hint">
-                    Use ← → keys · Esc to close
-                  </span>
+                  <span className="lightbox-hint">Use ← → keys · Esc to close</span>
                   {activeMemory.authorUid === user?.uid && (
                     <button
                       type="button"
                       className="memory-delete-btn"
-                      onClick={() =>
-                        setDeleteConfirmTarget({
-                          type: "photo",
-                          item: activeMemory,
-                        })
-                      }
+                      onClick={() => setDeleteConfirmTarget({ type: "photo", item: activeMemory })}
                     >
-                      Delete photo
+                      Delete {isVideoMemory(activeMemory) ? "video" : "photo"}
                     </button>
                   )}
                 </div>
@@ -2100,9 +1944,7 @@ export default function Memories({ ctx }) {
         )}
       </AnimatePresence>
 
-      {/* =========================================================
-          CREATE / EDIT ALBUM MODAL
-      ========================================================= */}
+      {/* ALBUM MODAL */}
       <AnimatePresence>
         {albumModalOpen && (
           <motion.div
@@ -2123,23 +1965,16 @@ export default function Memories({ ctx }) {
                 <div>
                   <p className="memory-form-eyebrow">shared albums</p>
                   <h2>{editingAlbum ? "Edit album" : "Create an album"}</h2>
-                  <p>
-                    {editingAlbum
-                      ? "Rename or update the description for this album."
-                      : "Keep special trips, birthdays, and moments together."}
-                  </p>
                 </div>
                 <button
                   type="button"
                   className="memory-modal-close"
                   onClick={closeAlbumModal}
                   disabled={savingAlbum}
-                  aria-label="Close"
                 >
                   ×
                 </button>
               </div>
-
               <form onSubmit={handleAlbumSubmit} className="memory-form">
                 <div className="memory-form-grid">
                   <label className="memory-field memory-field-full">
@@ -2147,42 +1982,31 @@ export default function Memories({ ctx }) {
                     <input
                       type="text"
                       maxLength={100}
-                      placeholder="e.g. Trips, Birthdays, Our Pictures"
+                      placeholder="e.g. Trips, Birthdays"
                       value={albumForm.name}
                       onChange={(e) =>
-                        setAlbumForm((prev) => ({
-                          ...prev,
-                          name: e.target.value,
-                        }))
+                        setAlbumForm((prev) => ({ ...prev, name: e.target.value }))
                       }
                       required
                     />
                   </label>
-
                   <label className="memory-field memory-field-full">
                     <span>Description (optional)</span>
                     <textarea
                       rows={3}
                       maxLength={300}
-                      placeholder="A short note about these memories…"
                       value={albumForm.description}
                       onChange={(e) =>
-                        setAlbumForm((prev) => ({
-                          ...prev,
-                          description: e.target.value,
-                        }))
+                        setAlbumForm((prev) => ({ ...prev, description: e.target.value }))
                       }
                     />
                   </label>
                 </div>
-
                 {albumFormError && (
                   <div className="memory-form-error" role="alert">
-                    <span>!</span>
-                    {albumFormError}
+                    <span>!</span> {albumFormError}
                   </div>
                 )}
-
                 <div className="memory-form-footer">
                   <button
                     type="button"
@@ -2192,16 +2016,8 @@ export default function Memories({ ctx }) {
                   >
                     Cancel
                   </button>
-                  <button
-                    type="submit"
-                    className="memory-submit-btn"
-                    disabled={savingAlbum}
-                  >
-                    {savingAlbum
-                      ? "Saving…"
-                      : editingAlbum
-                        ? "Save changes"
-                        : "Create album"}
+                  <button type="submit" className="memory-submit-btn" disabled={savingAlbum}>
+                    {savingAlbum ? "Saving…" : editingAlbum ? "Save changes" : "Create album"}
                   </button>
                 </div>
               </form>
@@ -2210,9 +2026,7 @@ export default function Memories({ ctx }) {
         )}
       </AnimatePresence>
 
-      {/* =========================================================
-          ADD RICH MEMORY MODAL (ORIGINAL FEATURE PRESERVED)
-      ========================================================= */}
+      {/* ADD MEMORY MODAL */}
       <AnimatePresence>
         {addModalOpen && (
           <motion.div
@@ -2233,15 +2047,12 @@ export default function Memories({ ctx }) {
                 <div>
                   <p className="memory-form-eyebrow">save a moment</p>
                   <h2>Add to our story</h2>
-                  <p>Give this little moment a place to stay.</p>
                 </div>
-
                 <button
                   type="button"
                   className="memory-modal-close"
                   onClick={closeAddMemory}
                   disabled={saving}
-                  aria-label="Close"
                 >
                   ×
                 </button>
@@ -2255,12 +2066,7 @@ export default function Memories({ ctx }) {
                       type="text"
                       placeholder="The day we..."
                       value={form.title}
-                      onChange={(e) =>
-                        setForm((prev) => ({
-                          ...prev,
-                          title: e.target.value,
-                        }))
-                      }
+                      onChange={(e) => setForm((prev) => ({ ...prev, title: e.target.value }))}
                       required
                     />
                   </label>
@@ -2270,12 +2076,7 @@ export default function Memories({ ctx }) {
                     <input
                       type="date"
                       value={form.date}
-                      onChange={(e) =>
-                        setForm((prev) => ({
-                          ...prev,
-                          date: e.target.value,
-                        }))
-                      }
+                      onChange={(e) => setForm((prev) => ({ ...prev, date: e.target.value }))}
                     />
                   </label>
 
@@ -2283,12 +2084,7 @@ export default function Memories({ ctx }) {
                     <span>Album (optional)</span>
                     <select
                       value={form.albumId}
-                      onChange={(e) =>
-                        setForm((prev) => ({
-                          ...prev,
-                          albumId: e.target.value,
-                        }))
-                      }
+                      onChange={(e) => setForm((prev) => ({ ...prev, albumId: e.target.value }))}
                     >
                       <option value="">No album</option>
                       {albums.map((album) => (
@@ -2305,12 +2101,7 @@ export default function Memories({ ctx }) {
                       type="text"
                       placeholder="A tiny reminder..."
                       value={form.caption}
-                      onChange={(e) =>
-                        setForm((prev) => ({
-                          ...prev,
-                          caption: e.target.value,
-                        }))
-                      }
+                      onChange={(e) => setForm((prev) => ({ ...prev, caption: e.target.value }))}
                     />
                   </label>
 
@@ -2320,21 +2111,16 @@ export default function Memories({ ctx }) {
                       placeholder="Tell us what made this moment special..."
                       rows={4}
                       value={form.text}
-                      onChange={(e) =>
-                        setForm((prev) => ({
-                          ...prev,
-                          text: e.target.value,
-                        }))
-                      }
+                      onChange={(e) => setForm((prev) => ({ ...prev, text: e.target.value }))}
                     />
                   </label>
 
                   <label className="memory-upload-field memory-field-full">
-                    <span className="memory-upload-label">Photo</span>
+                    <span className="memory-upload-label">Photo or Video</span>
                     <div className="memory-upload-box">
                       <input
                         type="file"
-                        accept="image/*,.heic,.heif"
+                        accept="image/*,video/*,.heic,.heif"
                         onChange={(e) => {
                           const file = e.target.files?.[0] || null;
                           setFormError("");
@@ -2343,13 +2129,11 @@ export default function Memories({ ctx }) {
                         disabled={saving}
                       />
                       <div className="memory-upload-icon">↑</div>
-                      <strong>
-                        {form.file ? "Photo selected" : "Choose a photo"}
-                      </strong>
+                      <strong>{form.file ? "File selected" : "Choose a photo or video"}</strong>
                       <small>
                         {form.file
                           ? `${form.file.name} (${formatFileSize(form.file.size)})`
-                          : "JPG, JPEG, PNG, WEBP, HEIC · optimized automatically"}
+                          : "JPG, PNG, WEBP, HEIC, MP4, WEBM, MOV · optimized automatically"}
                       </small>
                     </div>
                   </label>
@@ -2357,8 +2141,7 @@ export default function Memories({ ctx }) {
 
                 {formError && (
                   <div className="memory-form-error" role="alert">
-                    <span>!</span>
-                    {formError}
+                    <span>!</span> {formError}
                   </div>
                 )}
 
@@ -2371,11 +2154,7 @@ export default function Memories({ ctx }) {
                   >
                     Cancel
                   </button>
-                  <button
-                    type="submit"
-                    className="memory-submit-btn"
-                    disabled={saving}
-                  >
+                  <button type="submit" className="memory-submit-btn" disabled={saving}>
                     {saving ? "Saving…" : "Save memory →"}
                   </button>
                 </div>
@@ -2385,9 +2164,7 @@ export default function Memories({ ctx }) {
         )}
       </AnimatePresence>
 
-      {/* =========================================================
-          DELETE CONFIRMATION MODAL
-      ========================================================= */}
+      {/* DELETE CONFIRMATION */}
       <AnimatePresence>
         {deleteConfirmTarget && (
           <motion.div
@@ -2408,11 +2185,11 @@ export default function Memories({ ctx }) {
               <h3>
                 {deleteConfirmTarget.type === "album"
                   ? "Remove this album?"
-                  : "Delete this photo?"}
+                  : "Delete this memory?"}
               </h3>
               <p>
                 {deleteConfirmTarget.type === "album"
-                  ? `"${deleteConfirmTarget.item.name}" will be removed. All photos inside will stay safe in All Photos.`
+                  ? `"${deleteConfirmTarget.item.name}" will be removed. Memories inside will stay safe.`
                   : "This will permanently remove this memory from your shared gallery."}
               </p>
               <div className="confirm-dialog-actions">

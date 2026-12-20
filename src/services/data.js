@@ -1,4 +1,3 @@
-
 /* =========================================================================
    DATA LAYER — Firebase is the source of truth.
 
@@ -6,8 +5,9 @@
    User action -> Firestore write -> onSnapshot -> UI update.
 
    Cloudinary:
-   - Memory images: image/upload
-   - Voice notes: video/upload
+   - Memory images:  image/upload
+   - Memory videos:  video/upload
+   - Voice notes:    video/upload
 
    No localStorage. No React hooks in this file.
    ========================================================================= */
@@ -16,7 +16,10 @@ import { db } from "./firebase";
 import {
   MAX_UPLOAD_IMAGE_BYTES,
   MAX_RAW_IMAGE_BYTES,
+  MAX_RAW_VIDEO_BYTES,
+  MAX_UPLOAD_VIDEO_BYTES,
   isSupportedImageFile,
+  isSupportedVideoFile,
   compressImageIfNeeded,
   normalizeAlbumKey,
 } from "./galleryUtils";
@@ -49,7 +52,6 @@ export function todayKey(d = new Date()) {
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, "0");
   const day = String(d.getDate()).padStart(2, "0");
-
   return `${y}-${m}-${day}`;
 }
 
@@ -281,28 +283,46 @@ export async function deleteGoal(spaceId, goalId) {
 const CLOUDINARY_CLOUD_NAME = "wibfjrdf";
 const CLOUDINARY_UPLOAD_PRESET = "zzde2soi";
 
-const MAX_MEMORY_IMAGE_SIZE = MAX_UPLOAD_IMAGE_BYTES;
-const MAX_VOICE_SIZE = 25 * 1024 * 1024;
+const MAX_MEMORY_IMAGE_SIZE = MAX_UPLOAD_IMAGE_BYTES; // 10 MB after compression
+const MAX_MEMORY_VIDEO_SIZE = MAX_UPLOAD_VIDEO_BYTES; // 100 MB
+const MAX_VOICE_SIZE = 25 * 1024 * 1024; // 25 MB
 
 /* =========================================================================
-   CLOUDINARY MEMORY IMAGE UPLOAD
-   Supports optional client-side compression and real XHR upload progress.
+   CLOUDINARY UPLOAD (IMAGE OR VIDEO)
+   - Images:  /image/upload (with optional client-side compression)
+   - Videos:  /video/upload (no compression)
+   - Real XHR upload progress when available
    ========================================================================= */
 
 async function uploadToCloudinary(file, options = {}) {
   const { onProgress = null, skipCompression = false } = options || {};
 
   if (!file) {
-    return { url: null, publicId: null, width: null, height: null, bytes: 0 };
+    return {
+      url: null,
+      publicId: null,
+      mediaType: null,
+      width: null,
+      height: null,
+      duration: null,
+      bytes: 0,
+    };
   }
 
-  if (!isSupportedImageFile(file)) {
+  const isVideo = isSupportedVideoFile(file);
+  const isImage = isSupportedImageFile(file);
+
+  if (!isVideo && !isImage) {
     throw new Error(
-      "Please select a supported image (JPG, JPEG, PNG, WEBP, or HEIC)."
+      "Please select a supported image (JPG, PNG, WEBP, HEIC) or video (MP4, WEBM, MOV)."
     );
   }
 
-  if (file.size > MAX_RAW_IMAGE_BYTES) {
+  if (isVideo && file.size > MAX_RAW_VIDEO_BYTES) {
+    throw new Error("Video must be smaller than 100 MB.");
+  }
+
+  if (isImage && file.size > MAX_RAW_IMAGE_BYTES) {
     throw new Error("Image must be smaller than 20 MB before compression.");
   }
 
@@ -310,24 +330,30 @@ async function uploadToCloudinary(file, options = {}) {
   let width = null;
   let height = null;
 
-  if (!skipCompression) {
+  // Only compress images — never videos.
+  if (isImage && !skipCompression) {
     const processed = await compressImageIfNeeded(file);
     fileToUpload = processed.file;
     width = processed.width;
     height = processed.height;
   }
 
-  if (fileToUpload.size > MAX_MEMORY_IMAGE_SIZE) {
+  if (isImage && fileToUpload.size > MAX_MEMORY_IMAGE_SIZE) {
     throw new Error(
       "Image is still larger than 10 MB after optimization. Please choose a smaller image."
     );
+  }
+
+  if (isVideo && fileToUpload.size > MAX_MEMORY_VIDEO_SIZE) {
+    throw new Error("Video is too large. Please choose a video under 100 MB.");
   }
 
   const formData = new FormData();
   formData.append("file", fileToUpload);
   formData.append("upload_preset", CLOUDINARY_UPLOAD_PRESET);
 
-  const endpoint = `https://api.cloudinary.com/v1_1/${CLOUDINARY_CLOUD_NAME}/image/upload`;
+  const resourceType = isVideo ? "video" : "image";
+  const endpoint = `https://api.cloudinary.com/v1_1/${CLOUDINARY_CLOUD_NAME}/${resourceType}/upload`;
 
   let data = {};
 
@@ -351,7 +377,7 @@ async function uploadToCloudinary(file, options = {}) {
         try {
           parsed = JSON.parse(xhr.responseText || "{}");
         } catch {
-          reject(new Error("Invalid image upload response."));
+          reject(new Error("Invalid upload response."));
           return;
         }
 
@@ -361,14 +387,12 @@ async function uploadToCloudinary(file, options = {}) {
           return;
         }
 
-        console.error("[Cloudinary] Image upload failed:", parsed);
-        reject(
-          new Error(parsed?.error?.message || "Image upload failed.")
-        );
+        console.error("[Cloudinary] Upload failed:", parsed);
+        reject(new Error(parsed?.error?.message || "Upload failed."));
       };
 
       xhr.onerror = () => {
-        reject(new Error("Could not connect to the image upload service."));
+        reject(new Error("Could not connect to the upload service."));
       };
 
       xhr.send(formData);
@@ -382,33 +406,29 @@ async function uploadToCloudinary(file, options = {}) {
         body: formData,
       });
     } catch (error) {
-      console.error("[Cloudinary] Image network error:", error);
-
-      throw new Error(
-        "Could not connect to the image upload service."
-      );
+      console.error("[Cloudinary] Network error:", error);
+      throw new Error("Could not connect to the upload service.");
     }
 
     try {
       data = await response.json();
     } catch {
-      throw new Error("Invalid image upload response.");
+      throw new Error("Invalid upload response.");
     }
 
     if (!response.ok || !data.secure_url) {
-      console.error("[Cloudinary] Image upload failed:", data);
-
-      throw new Error(
-        data?.error?.message || "Image upload failed."
-      );
+      console.error("[Cloudinary] Upload failed:", data);
+      throw new Error(data?.error?.message || "Upload failed.");
     }
   }
 
   return {
     url: data.secure_url,
     publicId: data.public_id || null,
+    mediaType: isVideo ? "video" : "image",
     width: Number(data.width) || width || null,
     height: Number(data.height) || height || null,
+    duration: data.duration ? Number(data.duration) : null,
     bytes: Number(data.bytes) || fileToUpload.size || 0,
   };
 }
@@ -490,10 +510,7 @@ export function listenNotifications(spaceId, uid, cb, onError = null) {
   }
 
   return listenSafely(
-    query(
-      sp(spaceId, "notifications"),
-      where("targetUid", "==", uid)
-    ),
+    query(sp(spaceId, "notifications"), where("targetUid", "==", uid)),
     (snap) => {
       const notifications = snap.docs
         .map((d) => ({ id: d.id, ...d.data() }))
@@ -517,13 +534,10 @@ export function listenNotifications(spaceId, uid, cb, onError = null) {
 }
 
 export async function markNotificationRead(spaceId, notificationId) {
-  return updateDoc(
-    spDoc(spaceId, "notifications", notificationId),
-    {
-      read: true,
-      readAt: serverTimestamp(),
-    }
-  );
+  return updateDoc(spDoc(spaceId, "notifications", notificationId), {
+    read: true,
+    readAt: serverTimestamp(),
+  });
 }
 
 /* =========================================================================
@@ -560,7 +574,6 @@ async function uploadAudioToCloudinary(file) {
     );
   } catch (error) {
     console.error("[Cloudinary] Voice network error:", error);
-
     throw new Error(
       "Could not upload your voice note. Check your internet connection."
     );
@@ -576,7 +589,6 @@ async function uploadAudioToCloudinary(file) {
 
   if (!response.ok || !result.secure_url) {
     console.error("[Cloudinary] Voice upload failed:", result);
-
     throw new Error(
       result?.error?.message || "Voice note upload failed."
     );
@@ -592,6 +604,8 @@ async function uploadAudioToCloudinary(file) {
 
 /* =========================================================================
    ADD VOICE NOTE
+   - Validates membership before uploading
+   - Uses addDoc (safer than setDoc + custom id with listeners)
    ========================================================================= */
 
 export async function addVoiceNote(
@@ -608,13 +622,10 @@ export async function addVoiceNote(
     throw new Error("Please select or record an audio file first.");
   }
 
-  // Validate space membership before uploading to Cloudinary.
+  // Validate membership before hitting Cloudinary (saves bandwidth).
   await getOtherSpaceMemberUid(spaceId, uid).catch(async (error) => {
-    // A one-member space is valid, so distinguish membership failure
-    // from the absence of a partner.
     const snap = await getDoc(doc(db, "spaces", spaceId));
     const members = snap.exists() ? snap.data()?.memberUids : [];
-
     if (!Array.isArray(members) || !members.includes(uid)) {
       throw error;
     }
@@ -622,18 +633,17 @@ export async function addVoiceNote(
 
   const uploaded = await uploadAudioToCloudinary(file);
 
-  const noteRef = doc(sp(spaceId, "notes"));
-
   const fileTitle = file.name
     ? file.name.replace(/\.[^/.]+$/, "")
     : "Voice note";
 
-  const cleanTitle = String(title || fileTitle)
-    .trim()
-    .slice(0, 80) || "Voice note";
+  const cleanTitle =
+    String(title || fileTitle).trim().slice(0, 80) || "Voice note";
+
+  let noteId;
 
   try {
-    await setDoc(noteRef, {
+    const noteRef = await addDoc(sp(spaceId, "notes"), {
       type: "voice",
       text: "",
       title: cleanTitle,
@@ -644,34 +654,26 @@ export async function addVoiceNote(
       duration: Number(duration) || uploaded.duration || 0,
       createdAt: serverTimestamp(),
     });
+
+    noteId = noteRef.id;
   } catch (error) {
     console.error("[Voices] Firestore save failed:", error);
-
     throw new Error(
       "Audio uploaded, but Firebase could not save the voice note. Check your Firestore permissions and space membership."
     );
   }
 
   try {
-    await createNoteNotification(
-      spaceId,
-      uid,
-      displayName,
-      noteRef.id,
-      "voice_note"
-    );
+    await createNoteNotification(spaceId, uid, displayName, noteId, "voice_note");
   } catch (error) {
-    console.error(
-      "[Notifications] Voice notification failed:",
-      error
-    );
+    console.error("[Notifications] Voice notification failed:", error);
   }
 
-  return noteRef.id;
+  return noteId;
 }
 
 /* =========================================================================
-   ALBUMS (SHARED PHOTO FOLDERS)
+   ALBUMS (SHARED PHOTO / VIDEO FOLDERS)
    ========================================================================= */
 
 export function listenAlbums(spaceId, cb, onError = null) {
@@ -719,9 +721,11 @@ export async function createAlbum(
   } = {}
 ) {
   const cleanName = String(name || "").trim().slice(0, 100);
+
   if (!spaceId || !uid) {
     throw new Error("Missing space or user information.");
   }
+
   if (!cleanName) {
     throw new Error("Please enter an album name.");
   }
@@ -766,9 +770,7 @@ export async function updateAlbum(spaceId, albumId, patch = {}) {
 
   if (patch.name !== undefined) {
     const cleanName = String(patch.name || "").trim().slice(0, 100);
-    if (!cleanName) {
-      throw new Error("Album name cannot be empty.");
-    }
+    if (!cleanName) throw new Error("Album name cannot be empty.");
     safePatch.name = cleanName;
   }
 
@@ -800,6 +802,7 @@ export async function deleteAlbum(spaceId, albumId, uid) {
 
   const albumRef = spDoc(spaceId, "albums", albumId);
   const snap = await getDoc(albumRef);
+
   if (!snap.exists()) {
     throw new Error("This album no longer exists.");
   }
@@ -813,7 +816,7 @@ export async function deleteAlbum(spaceId, albumId, uid) {
 }
 
 /* =========================================================================
-   LISTEN MEMORIES
+   LISTEN MEMORIES (photos + videos + notes)
    ========================================================================= */
 
 export function listenMemories(spaceId, cb, onError = null) {
@@ -840,8 +843,16 @@ export function listenMemories(spaceId, cb, onError = null) {
             b.createdAt?.toMillis?.() ??
             (b.createdAt?.seconds || 0) * 1000 ??
             0;
-          const aScore = aTime || (a._pending ? Number.MAX_SAFE_INTEGER : Date.parse(`${a.date || ""}T00:00:00`) || 0);
-          const bScore = bTime || (b._pending ? Number.MAX_SAFE_INTEGER : Date.parse(`${b.date || ""}T00:00:00`) || 0);
+          const aScore =
+            aTime ||
+            (a._pending
+              ? Number.MAX_SAFE_INTEGER
+              : Date.parse(`${a.date || ""}T00:00:00`) || 0);
+          const bScore =
+            bTime ||
+            (b._pending
+              ? Number.MAX_SAFE_INTEGER
+              : Date.parse(`${b.date || ""}T00:00:00`) || 0);
           return bScore - aScore;
         })
         .map(({ _pending, ...rest }) => rest);
@@ -854,7 +865,7 @@ export function listenMemories(spaceId, cb, onError = null) {
 }
 
 /* =========================================================================
-   ADD MEMORY
+   ADD MEMORY (image OR video)
    ========================================================================= */
 
 export async function addMemory(
@@ -899,6 +910,8 @@ export async function addMemory(
   let width = null;
   let height = null;
   let fileSize = 0;
+  let mediaType = "note";
+  let videoDuration = null;
 
   if (file) {
     const uploaded = await uploadToCloudinary(file, {
@@ -911,6 +924,13 @@ export async function addMemory(
     width = uploaded.width;
     height = uploaded.height;
     fileSize = uploaded.bytes;
+
+    if (uploaded.mediaType === "video") {
+      mediaType = "video";
+      videoDuration = uploaded.duration;
+    } else {
+      mediaType = "photo";
+    }
   }
 
   const memRef = doc(sp(spaceId, "memories"));
@@ -922,7 +942,7 @@ export async function addMemory(
     caption: cleanCaption,
     imageUrl,
     storagePath,
-    mediaType: imageUrl ? "photo" : "note",
+    mediaType,
     authorUid: uid,
     authorName: displayName || "You",
     reactions: {},
@@ -938,6 +958,7 @@ export async function addMemory(
   if (width) payload.width = width;
   if (height) payload.height = height;
   if (fileSize) payload.fileSize = fileSize;
+  if (videoDuration) payload.videoDuration = videoDuration;
 
   await setDoc(memRef, payload);
 
@@ -962,6 +983,8 @@ export async function addMemory(
     width,
     height,
     fileSize,
+    mediaType,
+    videoDuration,
   };
 }
 
@@ -978,9 +1001,7 @@ export async function updateMemoryCaption(
     throw new Error("Missing memory information.");
   }
 
-  const patch = {
-    updatedAt: serverTimestamp(),
-  };
+  const patch = { updatedAt: serverTimestamp() };
 
   if (caption !== undefined) {
     patch.caption = String(caption || "").trim().slice(0, 500);
@@ -988,9 +1009,7 @@ export async function updateMemoryCaption(
 
   if (title !== undefined) {
     const cleanTitle = String(title || "").trim().slice(0, 120);
-    if (!cleanTitle) {
-      throw new Error("Title cannot be empty.");
-    }
+    if (!cleanTitle) throw new Error("Title cannot be empty.");
     patch.title = cleanTitle;
   }
 
@@ -1045,7 +1064,6 @@ export async function deleteMemory(spaceId, memory, uid) {
   }
 
   await deleteDoc(spDoc(spaceId, "memories", memory.id));
-
   return true;
 }
 
@@ -1053,12 +1071,7 @@ export async function deleteMemory(spaceId, memory, uid) {
    MEMORY REACTIONS
    ========================================================================= */
 
-export async function setMemoryReaction(
-  spaceId,
-  memoryId,
-  uid,
-  emoji
-) {
+export async function setMemoryReaction(spaceId, memoryId, uid, emoji) {
   if (!spaceId || !memoryId || !uid || !emoji) {
     throw new Error("Invalid memory reaction.");
   }
@@ -1072,16 +1085,11 @@ export async function setMemoryReaction(
       throw new Error("This memory no longer exists.");
     }
 
-    const currentReactions =
-      memorySnap.data()?.reactions || {};
-
+    const currentReactions = memorySnap.data()?.reactions || {};
     const reactions = { ...currentReactions };
 
-    if (reactions[uid] === emoji) {
-      delete reactions[uid];
-    } else {
-      reactions[uid] = emoji;
-    }
+    if (reactions[uid] === emoji) delete reactions[uid];
+    else reactions[uid] = emoji;
 
     transaction.update(memoryRef, { reactions });
   });
@@ -1309,34 +1317,17 @@ export async function renameVoiceNote(spaceId, noteId, uid, title) {
    ========================================================================= */
 
 function progressDocRef(spaceId, dateStr, uid) {
-  return doc(
-    db,
-    "spaces",
-    spaceId,
-    "days",
-    dateStr,
-    "progress",
-    uid
-  );
+  return doc(db, "spaces", spaceId, "days", dateStr, "progress", uid);
 }
 
 export function listenDay(spaceId, dateStr, cb) {
   return listenSafely(
-    collection(
-      db,
-      "spaces",
-      spaceId,
-      "days",
-      dateStr,
-      "progress"
-    ),
+    collection(db, "spaces", spaceId, "days", dateStr, "progress"),
     (snap) => {
       const users = {};
-
       snap.docs.forEach((d) => {
         users[d.id] = d.data();
       });
-
       cb({ id: dateStr, users });
     },
     "dayProgress"
@@ -1345,28 +1336,17 @@ export function listenDay(spaceId, dateStr, cb) {
 
 export async function getDay(spaceId, dateStr) {
   const snap = await getDocs(
-    collection(
-      db,
-      "spaces",
-      spaceId,
-      "days",
-      dateStr,
-      "progress"
-    )
+    collection(db, "spaces", spaceId, "days", dateStr, "progress")
   );
-
   const users = {};
-
   snap.docs.forEach((d) => {
     users[d.id] = d.data();
   });
-
   return { id: dateStr, users };
 }
 
 async function patchDayUser(spaceId, dateStr, uid, patch) {
   const ref = progressDocRef(spaceId, dateStr, uid);
-
   return setDoc(
     ref,
     {
@@ -1392,16 +1372,10 @@ export async function setTaskCompletion(
   return runTransaction(db, async (tx) => {
     const snap = await tx.get(ref);
     const current = snap.exists() ? snap.data() : {};
+    const completions = { ...(current.taskCompletions || {}) };
 
-    const completions = {
-      ...(current.taskCompletions || {}),
-    };
-
-    if (done) {
-      completions[taskId] = true;
-    } else {
-      delete completions[taskId];
-    }
+    if (done) completions[taskId] = true;
+    else delete completions[taskId];
 
     tx.set(
       ref,
@@ -1430,7 +1404,6 @@ export async function setRoutineItemCompletion(
   return runTransaction(db, async (tx) => {
     const snap = await tx.get(ref);
     const current = snap.exists() ? snap.data() : {};
-
     const routineCompletions = JSON.parse(
       JSON.stringify(current.routineCompletions || {})
     );
@@ -1443,7 +1416,6 @@ export async function setRoutineItemCompletion(
       routineCompletions[routineId][itemIdx] = true;
     } else {
       delete routineCompletions[routineId][itemIdx];
-
       if (!Object.keys(routineCompletions[routineId]).length) {
         delete routineCompletions[routineId];
       }
@@ -1472,9 +1444,7 @@ export async function saveMood(spaceId, dateStr, uid, emoji) {
 }
 
 export async function saveNightCheckin(spaceId, dateStr, uid, data) {
-  return patchDayUser(spaceId, dateStr, uid, {
-    nightCheckin: data,
-  });
+  return patchDayUser(spaceId, dateStr, uid, { nightCheckin: data });
 }
 
 export async function finalizeDay(spaceId, dateStr, uid) {
@@ -1492,9 +1462,7 @@ export async function computeAndFinalizeDaySnapshot(
 ) {
   const ref = progressDocRef(spaceId, dateStr, uid);
   const existingSnap = await getDoc(ref);
-  const existing = existingSnap.exists()
-    ? existingSnap.data()
-    : {};
+  const existing = existingSnap.exists() ? existingSnap.data() : {};
 
   if (existing.isFinalized) {
     return { alreadyFinalized: true };
@@ -1504,41 +1472,31 @@ export async function computeAndFinalizeDaySnapshot(
     total > 0 ? Math.round((completed / total) * 100) : 0;
 
   const myTasks = tasks.filter((t) => t.ownerUid === uid);
-
   const tasksTotal = myTasks.length;
-
   const tasksCompleted = myTasks.filter(
     (t) => existing.taskCompletions?.[t.id]
   ).length;
 
   const myRoutines = routines.filter((r) => r.ownerUid === uid);
-
   let routinesTotal = 0;
   let routinesCompleted = 0;
 
   myRoutines.forEach((r) => {
-    const items = r.items || {};
-
+    const items = r.items || [];
     routinesTotal += items.length;
-
     routinesCompleted += items.filter(
-      (_, idx) =>
-        existing.routineCompletions?.[r.id]?.[idx]
+      (_, idx) => existing.routineCompletions?.[r.id]?.[idx]
     ).length;
   });
 
   const myHabits = habits.filter((h) => h.ownerUid === uid);
-
   const habitsTotal = myHabits.length;
-
   const habitsCompleted = myHabits.filter(
     (h) => h.completions?.[dateStr]
   ).length;
 
   const myGoals = goals.filter((g) => g.createdByUid === uid);
-
   const goalsTotal = myGoals.length;
-
   const goalsCompleted = myGoals.filter(
     (g) => g.progress >= 100
   ).length;
@@ -1556,9 +1514,7 @@ export async function computeAndFinalizeDaySnapshot(
   ].filter((v) => v !== null);
 
   const overallPercentage = parts.length
-    ? Math.round(
-        parts.reduce((a, b) => a + b, 0) / parts.length
-      )
+    ? Math.round(parts.reduce((a, b) => a + b, 0) / parts.length)
     : 0;
 
   const snapshot = {
@@ -1581,11 +1537,7 @@ export async function computeAndFinalizeDaySnapshot(
   };
 
   await patchDayUser(spaceId, dateStr, uid, snapshot);
-
-  return {
-    alreadyFinalized: false,
-    snapshot,
-  };
+  return { alreadyFinalized: false, snapshot };
 }
 
 /* =========================================================================
@@ -1607,38 +1559,19 @@ export async function bumpTotalWins(uid, delta) {
    DAY RANGE
    ========================================================================= */
 
-export async function getDayRange(
-  spaceId,
-  startDateStr,
-  endDateStr,
-  uid
-) {
+export async function getDayRange(spaceId, startDateStr, endDateStr, uid) {
   const byDate = {};
 
   const startParts = startDateStr.split("-");
   const endParts = endDateStr.split("-");
 
-  const start = new Date(
-    startParts[0],
-    startParts[1] - 1,
-    startParts[2]
-  );
-
-  const end = new Date(
-    endParts[0],
-    endParts[1] - 1,
-    endParts[2]
-  );
+  const start = new Date(startParts[0], startParts[1] - 1, startParts[2]);
+  const end = new Date(endParts[0], endParts[1] - 1, endParts[2]);
 
   const promises = [];
 
-  for (
-    let d = new Date(start);
-    d <= end;
-    d.setDate(d.getDate() + 1)
-  ) {
+  for (let d = new Date(start); d <= end; d.setDate(d.getDate() + 1)) {
     const dateStr = todayKey(d);
-
     const ref = progressDocRef(spaceId, dateStr, uid);
 
     promises.push(
@@ -1646,9 +1579,7 @@ export async function getDayRange(
         if (snap.exists()) {
           byDate[dateStr] = {
             id: dateStr,
-            users: {
-              [uid]: snap.data(),
-            },
+            users: { [uid]: snap.data() },
           };
         }
       })
@@ -1656,7 +1587,6 @@ export async function getDayRange(
   }
 
   await Promise.all(promises);
-
   return byDate;
 }
 
@@ -1690,20 +1620,13 @@ export async function savePrivateMood(
     updatedAt: serverTimestamp(),
   };
 
-  if (!existing.exists()) {
-    payload.createdAt = serverTimestamp();
-  }
+  if (!existing.exists()) payload.createdAt = serverTimestamp();
 
   await setDoc(ref, payload, { merge: true });
-
   return payload;
 }
 
-export async function getMoodRange(
-  uid,
-  startDateStr,
-  endDateStr
-) {
+export async function getMoodRange(uid, startDateStr, endDateStr) {
   const q = query(
     collection(db, "users", uid, "moods"),
     where("date", ">=", startDateStr),
@@ -1755,41 +1678,17 @@ export async function setSharedMoodStatus(
   );
 }
 
-export async function clearSharedMoodStatus(
-  spaceId,
-  dateStr,
-  uid
-) {
+export async function clearSharedMoodStatus(spaceId, dateStr, uid) {
   return deleteDoc(
-    doc(
-      db,
-      "spaces",
-      spaceId,
-      "sharedMoods",
-      dateStr,
-      "entries",
-      uid
-    )
+    doc(db, "spaces", spaceId, "sharedMoods", dateStr, "entries", uid)
   );
 }
 
 export function listenSharedMoodsToday(spaceId, dateStr, cb) {
   return listenSafely(
-    collection(
-      db,
-      "spaces",
-      spaceId,
-      "sharedMoods",
-      dateStr,
-      "entries"
-    ),
+    collection(db, "spaces", spaceId, "sharedMoods", dateStr, "entries"),
     (snap) => {
-      cb(
-        snap.docs.map((d) => ({
-          uid: d.id,
-          ...d.data(),
-        }))
-      );
+      cb(snap.docs.map((d) => ({ uid: d.id, ...d.data() })));
     },
     "sharedMoods"
   );
@@ -1816,17 +1715,14 @@ export async function addPeriodCycle(
   uid,
   { startDate, duration, notes, symptoms, flow }
 ) {
-  return addDoc(
-    collection(db, "users", uid, "periodCycles"),
-    {
-      startDate,
-      duration: duration || 5,
-      notes: notes || "",
-      symptoms: symptoms || [],
-      flow: flow || "medium",
-      createdAt: serverTimestamp(),
-    }
-  );
+  return addDoc(collection(db, "users", uid, "periodCycles"), {
+    startDate,
+    duration: duration || 5,
+    notes: notes || "",
+    symptoms: symptoms || [],
+    flow: flow || "medium",
+    createdAt: serverTimestamp(),
+  });
 }
 
 export async function updatePeriodCycle(uid, cycleId, patch) {
@@ -1837,9 +1733,7 @@ export async function updatePeriodCycle(uid, cycleId, patch) {
 }
 
 export async function deletePeriodCycle(uid, cycleId) {
-  return deleteDoc(
-    doc(db, "users", uid, "periodCycles", cycleId)
-  );
+  return deleteDoc(doc(db, "users", uid, "periodCycles", cycleId));
 }
 
 /* =========================================================================
@@ -1876,19 +1770,14 @@ export async function saveDiaryEntry(
     updatedAt: serverTimestamp(),
   };
 
-  if (!existing.exists()) {
-    payload.createdAt = serverTimestamp();
-  }
+  if (!existing.exists()) payload.createdAt = serverTimestamp();
 
   await setDoc(ref, payload, { merge: true });
-
   return payload;
 }
 
 export async function deleteDiaryEntry(uid, dateStr) {
-  return deleteDoc(
-    doc(db, "users", uid, "diaryEntries", dateStr)
-  );
+  return deleteDoc(doc(db, "users", uid, "diaryEntries", dateStr));
 }
 
 /* =========================================================================
@@ -1912,23 +1801,18 @@ export async function addWorkout(
   uid,
   { date, exercise, type, duration, notes }
 ) {
-  return addDoc(
-    collection(db, "users", uid, "workouts"),
-    {
-      date: date || todayKey(),
-      exercise,
-      type: type || "other",
-      duration: duration || null,
-      notes: notes || "",
-      createdAt: serverTimestamp(),
-    }
-  );
+  return addDoc(collection(db, "users", uid, "workouts"), {
+    date: date || todayKey(),
+    exercise,
+    type: type || "other",
+    duration: duration || null,
+    notes: notes || "",
+    createdAt: serverTimestamp(),
+  });
 }
 
 export async function deleteWorkout(uid, workoutId) {
-  return deleteDoc(
-    doc(db, "users", uid, "workouts", workoutId)
-  );
+  return deleteDoc(doc(db, "users", uid, "workouts", workoutId));
 }
 
 export async function setTrackerMode(uid, mode) {
@@ -1982,14 +1866,11 @@ export async function respondToSupportRequest(
   requestId,
   response
 ) {
-  return updateDoc(
-    spDoc(spaceId, "supportRequests", requestId),
-    {
-      response,
-      status: "responded",
-      respondedAt: serverTimestamp(),
-    }
-  );
+  return updateDoc(spDoc(spaceId, "supportRequests", requestId), {
+    response,
+    status: "responded",
+    respondedAt: serverTimestamp(),
+  });
 }
 
 /* =========================================================================
@@ -2035,8 +1916,7 @@ export function pickDailyQuestion(dateStr) {
   let hash = 0;
 
   for (let i = 0; i < dateStr.length; i++) {
-    hash =
-      (hash * 31 + dateStr.charCodeAt(i)) >>> 0;
+    hash = (hash * 31 + dateStr.charCodeAt(i)) >>> 0;
   }
 
   return QUESTION_BANK[hash % QUESTION_BANK.length];
@@ -2057,13 +1937,7 @@ export async function answerDailyQuestion(
   question,
   answer
 ) {
-  const ref = doc(
-    db,
-    "spaces",
-    spaceId,
-    "dailyQuestions",
-    dateStr
-  );
+  const ref = doc(db, "spaces", spaceId, "dailyQuestions", dateStr);
 
   return setDoc(
     ref,
@@ -2080,28 +1954,11 @@ export async function answerDailyQuestion(
    NIGHT CHECK-IN
    ========================================================================= */
 
-export function listenNightCheckin(
-  spaceId,
-  dateStr,
-  uid,
-  cb
-) {
+export function listenNightCheckin(spaceId, dateStr, uid, cb) {
   return listenSafely(
-    doc(
-      db,
-      "spaces",
-      spaceId,
-      "days",
-      dateStr,
-      "progress",
-      uid
-    ),
+    doc(db, "spaces", spaceId, "days", dateStr, "progress", uid),
     (snap) => {
-      cb(
-        snap.exists()
-          ? snap.data().nightCheckin || null
-          : null
-      );
+      cb(snap.exists() ? snap.data().nightCheckin || null : null);
     },
     "nightCheckin"
   );
@@ -2133,9 +1990,7 @@ export async function migrateLegacyCoupleData(
     };
   }
 
-  const legacySnap = await getDoc(
-    doc(db, "coupleData", "shared")
-  );
+  const legacySnap = await getDoc(doc(db, "coupleData", "shared"));
 
   if (!legacySnap.exists()) {
     return {
@@ -2148,23 +2003,14 @@ export async function migrateLegacyCoupleData(
   const otherIdentity = meIdentity === "me" ? "him" : "me";
 
   const owners = [
-    {
-      uid: meUid,
-      name: meName,
-      identity: meIdentity,
-    },
-    {
-      uid: partnerUid,
-      name: partnerName,
-      identity: otherIdentity,
-    },
+    { uid: meUid, name: meName, identity: meIdentity },
+    { uid: partnerUid, name: partnerName, identity: otherIdentity },
   ];
 
   for (const owner of owners) {
     if (!owner.uid) continue;
 
-    const legacyTasks =
-      (legacy.tasksByIdentity || {})[owner.identity] || [];
+    const legacyTasks = (legacy.tasksByIdentity || {})[owner.identity] || [];
 
     for (const t of legacyTasks) {
       await addDoc(sp(spaceId, "tasks"), {
@@ -2185,9 +2031,7 @@ export async function migrateLegacyCoupleData(
       await addDoc(sp(spaceId, "routines"), {
         name: r.name,
         icon: r.icon,
-        items: (r.items || []).map((i) => ({
-          text: i.text,
-        })),
+        items: (r.items || []).map((i) => ({ text: i.text })),
         ownerUid: owner.uid,
         createdAt: serverTimestamp(),
       });
@@ -2273,10 +2117,7 @@ export async function migrateLegacyCoupleData(
     );
   }
 
-  await updateDoc(spaceRef, {
-    legacyMigrated: true,
-  });
-
+  await updateDoc(spaceRef, { legacyMigrated: true });
   return { migrated: true };
 }
 
@@ -2286,17 +2127,9 @@ export async function migrateLegacyCoupleData(
 
 export function listenWishes(spaceId, cb) {
   return listenSafely(
-    query(
-      sp(spaceId, "wishes"),
-      orderBy("createdAt", "desc")
-    ),
+    query(sp(spaceId, "wishes"), orderBy("createdAt", "desc")),
     (snap) => {
-      cb(
-        snap.docs.map((d) => ({
-          id: d.id,
-          ...d.data(),
-        }))
-      );
+      cb(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
     },
     "wishes"
   );
@@ -2324,21 +2157,12 @@ export async function addWish(
   });
 }
 
-export async function toggleWishCompleted(
-  spaceId,
-  wishId,
-  completed
-) {
-  return updateDoc(
-    spDoc(spaceId, "wishes", wishId),
-    {
-      completed: !!completed,
-      completedAt: completed
-        ? serverTimestamp()
-        : deleteField(),
-      updatedAt: serverTimestamp(),
-    }
-  );
+export async function toggleWishCompleted(spaceId, wishId, completed) {
+  return updateDoc(spDoc(spaceId, "wishes", wishId), {
+    completed: !!completed,
+    completedAt: completed ? serverTimestamp() : deleteField(),
+    updatedAt: serverTimestamp(),
+  });
 }
 
 export async function deleteWish(spaceId, wishId) {
@@ -2356,12 +2180,9 @@ export async function updateWish(
     throw new Error("Wish cannot be empty.");
   }
 
-  return updateDoc(
-    spDoc(spaceId, "wishes", wishId),
-    {
-      text: cleanText,
-      category: category || "random",
-      updatedAt: serverTimestamp(),
-    }
-  );
+  return updateDoc(spDoc(spaceId, "wishes", wishId), {
+    text: cleanText,
+    category: category || "random",
+    updatedAt: serverTimestamp(),
+  });
 }
